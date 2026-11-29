@@ -17,17 +17,12 @@
 
 namespace flutter_onnxruntime {
 
-/// A MethodResult used while a handler runs on the background worker.
-///
-/// The handler still calls Success/Error/NotImplemented exactly as before, but
-/// this implementation records the outcome and hands it to a delivery callback
-/// instead of replying to the engine. The callback (see
-/// FlutterOnnxruntimePlugin::DispatchToWorker) forwards the outcome to the real
-/// result on the platform thread, which is required for a method-channel reply.
+// The MethodResult a handler gets while it runs on the background worker. The handler calls Success, Error or
+// NotImplemented as usual, but instead of replying to the engine, this hands the outcome to a delivery callback, which
+// replies through the real result on the platform thread (see FlutterOnnxruntimePlugin::DispatchToWorker).
 class DeferredMethodResult final : public flutter::MethodResult<flutter::EncodableValue> {
 public:
-  // Receives the outcome as a callable that takes the real result. The
-  // delivery is responsible for running that callable on the platform thread.
+  // Receives the outcome as a callable that replies through the real result, and must run it on the platform thread
   using Delivery = std::function<void(std::function<void(flutter::MethodResult<flutter::EncodableValue> &)>)>;
 
   explicit DeferredMethodResult(Delivery deliver) : deliver_(std::move(deliver)) {}

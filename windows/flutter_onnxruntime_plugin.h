@@ -10,17 +10,13 @@
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 
-#include <functional>
 #include <memory>
-#include <string>
 
 namespace flutter_onnxruntime {
 
-// Runs native work off the platform thread; defined in Windows-only sources.
-class PlatformThreadPump;
-
-// Forward declaration
+// Forward declarations
 class FlutterOnnxruntimePluginImpl;
+class PlatformThreadPump;
 
 class FlutterOnnxruntimePlugin : public flutter::Plugin {
 public:
@@ -35,18 +31,17 @@ public:
   FlutterOnnxruntimePlugin &operator=(const FlutterOnnxruntimePlugin &) = delete;
 
 private:
-  using PluginMethodResult = flutter::MethodResult<flutter::EncodableValue>;
-  using PluginMethodCall = flutter::MethodCall<flutter::EncodableValue>;
-  using PluginHandler = void (FlutterOnnxruntimePlugin::*)(const PluginMethodCall &,
-                                                           std::unique_ptr<PluginMethodResult>);
+  // One of the method handlers below
+  using PluginHandler =
+      void (FlutterOnnxruntimePlugin::*)(const flutter::MethodCall<flutter::EncodableValue> &,
+                                         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>);
 
   // Called when a method is called on this plugin's channel from Dart.
   void HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue> &method_call,
                         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
-  // Runs |handler| on the background worker and delivers its result on the
-  // platform thread. ONNX work must not run on the platform thread: that is
-  // the thread pumping the Win32 message loop, so it also stalls the window.
+  // Run handler on the worker thread and send its reply on the platform thread, so that long ONNX Runtime calls don't
+  // block the Win32 message loop
   void DispatchToWorker(const flutter::MethodCall<flutter::EncodableValue> &method_call,
                         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result, PluginHandler handler);
 
@@ -88,7 +83,7 @@ private:
   // Private implementation
   std::unique_ptr<FlutterOnnxruntimePluginImpl> impl_;
 
-  // Executes ONNX calls off the platform thread.
+  // Runs the method handlers off the platform thread
   std::unique_ptr<PlatformThreadPump> pump_;
 };
 

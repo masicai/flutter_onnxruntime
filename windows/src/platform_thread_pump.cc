@@ -14,12 +14,11 @@ namespace {
 
 constexpr wchar_t kPumpWindowClass[] = L"FlutterOnnxRuntimePlatformPump";
 constexpr wchar_t kCompletionMessageName[] = L"FlutterOnnxRuntime.Completion";
-// Used only if RegisterWindowMessageW fails, which would be highly unusual.
-// WM_APP-based ids are valid for PostMessage and cannot collide with the ones
-// Windows defines.
+// Only used if RegisterWindowMessageW fails. WM_APP-based IDs can't collide with the messages Windows defines.
 constexpr UINT kFallbackCompletionMessage = WM_APP + 0x4F4E; // 'ON'
 
-HINSTANCE ModuleHandleForProc(WNDPROC proc) {
+// Get the module that contains proc, so the window class is registered against the plugin DLL rather than the app
+HINSTANCE moduleHandleForProc(WNDPROC proc) {
   HMODULE module = nullptr;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                          reinterpret_cast<LPCWSTR>(proc), &module)) {
@@ -32,9 +31,9 @@ HINSTANCE ModuleHandleForProc(WNDPROC proc) {
 
 PlatformThreadPump::PlatformThreadPump() = default;
 
-PlatformThreadPump::~PlatformThreadPump() { Stop(); }
+PlatformThreadPump::~PlatformThreadPump() { stop(); }
 
-void PlatformThreadPump::Start() {
+void PlatformThreadPump::start() {
   if (window_.load() != nullptr) {
     return;
   }
@@ -44,10 +43,10 @@ void PlatformThreadPump::Start() {
 
   WNDCLASSEXW window_class = {};
   window_class.cbSize = sizeof(window_class);
-  window_class.lpfnWndProc = &PlatformThreadPump::WindowProc;
-  window_class.hInstance = ModuleHandleForProc(&PlatformThreadPump::WindowProc);
+  window_class.lpfnWndProc = &PlatformThreadPump::windowProc;
+  window_class.hInstance = moduleHandleForProc(&PlatformThreadPump::windowProc);
   window_class.lpszClassName = kPumpWindowClass;
-  // A second engine in the same process reuses the class; that is expected.
+  // A second engine in the same process finds the class already registered, which is fine
   RegisterClassExW(&window_class);
 
   HWND window =
@@ -57,19 +56,17 @@ void PlatformThreadPump::Start() {
   }
   window_.store(window);
 
-  worker_ = std::thread(&PlatformThreadPump::RunWorker, this);
+  worker_ = std::thread(&PlatformThreadPump::runWorker, this);
 }
 
-void PlatformThreadPump::Stop() {
+void PlatformThreadPump::stop() {
   {
     std::lock_guard<std::mutex> lock(task_mutex_);
     if (stopping_) {
       return;
     }
     stopping_ = true;
-    // Do not start queued work that the shutdown has already made pointless.
-    // The task already running still completes: it holds manager state that
-    // must not be freed underneath it.
+    // Skip the queued tasks, but let the running one finish: it uses the managers, which are freed after this
     tasks_.clear();
   }
   task_ready_.notify_all();
@@ -81,12 +78,12 @@ void PlatformThreadPump::Stop() {
   if (window != nullptr) {
     DestroyWindow(window);
   }
-  // No message loop remains to run them.
+  // No message loop is left to run them
   std::lock_guard<std::mutex> lock(completion_mutex_);
   completions_.clear();
 }
 
-void PlatformThreadPump::PostTask(std::function<void()> task) {
+void PlatformThreadPump::postTask(std::function<void()> task) {
   {
     std::lock_guard<std::mutex> lock(task_mutex_);
     if (stopping_) {
@@ -97,7 +94,7 @@ void PlatformThreadPump::PostTask(std::function<void()> task) {
   task_ready_.notify_one();
 }
 
-void PlatformThreadPump::PostCompletion(std::function<void()> completion) {
+void PlatformThreadPump::postCompletion(std::function<void()> completion) {
   HWND window = window_.load();
   UINT message = completion_message_.load();
   if (window == nullptr || message == 0) {
@@ -107,20 +104,19 @@ void PlatformThreadPump::PostCompletion(std::function<void()> completion) {
     std::lock_guard<std::mutex> lock(completion_mutex_);
     completions_.push_back(std::move(completion));
   }
-  // Wakes the platform thread's GetMessage loop, which dispatches the
-  // completion on that thread.
+  // Wake the platform thread's message loop, which runs the queued completions in windowProc. If the post fails (the
+  // thread's message queue is full), the completion stays queued and runs with the next one.
   PostMessageW(window, message, 0, 0);
 }
 
-void PlatformThreadPump::RunWorker() {
+void PlatformThreadPump::runWorker() {
   for (;;) {
     std::function<void()> task;
     {
       std::unique_lock<std::mutex> lock(task_mutex_);
       task_ready_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
       if (tasks_.empty()) {
-        // Stop() waits for queued tasks, so this only happens once they are
-        // all done.
+        // stop() clears the queue, so an empty queue here means the pump is stopping
         return;
       }
       task = std::move(tasks_.front());
@@ -132,7 +128,7 @@ void PlatformThreadPump::RunWorker() {
   }
 }
 
-void PlatformThreadPump::DrainCompletions() {
+void PlatformThreadPump::drainCompletions() {
   std::deque<std::function<void()>> completions;
   {
     std::lock_guard<std::mutex> lock(completion_mutex_);
@@ -145,16 +141,16 @@ void PlatformThreadPump::DrainCompletions() {
     try {
       completion();
     } catch (...) {
-      // A reply that throws must not unwind into the window procedure.
+      // A reply that throws must not unwind into the window procedure
     }
   }
 }
 
 // static
-LRESULT CALLBACK PlatformThreadPump::WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+LRESULT CALLBACK PlatformThreadPump::windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   auto *pump = reinterpret_cast<PlatformThreadPump *>(GetWindowLongPtrW(window, GWLP_USERDATA));
   if (pump != nullptr && message == pump->completion_message_.load()) {
-    pump->DrainCompletions();
+    pump->drainCompletions();
     return 0;
   }
   return DefWindowProcW(window, message, wparam, lparam);
