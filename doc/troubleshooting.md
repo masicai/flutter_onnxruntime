@@ -10,7 +10,7 @@ In November 2026, Microsoft stopped serving ONNX Runtime from two places: the `m
 |---|---|---|
 | iOS / macOS with Swift Package Manager | Fixed in 1.9.1 | Upgrade to `flutter_onnxruntime` 1.9.1 or later |
 | iOS / macOS with CocoaPods | A clean `pod install` fails | Switch to Swift Package Manager |
-| Linux / Windows | Fixed in 1.9.2 | Upgrade to `flutter_onnxruntime` 1.9.2 or later |
+| Linux / Windows | Fixed in 1.10.0 | Upgrade to `flutter_onnxruntime` 1.10.0 or later |
 | Android, Web | Not affected | None needed |
 
 ### CocoaPods: `pod install` fails on `onnxruntime-c`
@@ -31,7 +31,7 @@ failed downloading 'https://download.onnxruntime.ai/pod-archive-onnxruntime-exte
 ```
 url is not available: https://github.com/microsoft/onnxruntime/releases/download/v1.28.3/onnxruntime-win-x64-1.28.3.zip
 ```
-Setting `ONNXRUNTIME_VERSION` doesn't help, because those plugin versions download every ONNX Runtime version from there. Upgrade to 1.9.2 or later, which downloads ONNX Runtime 1.28.0, the version Android, iOS and macOS use, from [masicai/onnxruntime-binaries](https://github.com/masicai/onnxruntime-binaries) instead. To download from somewhere else, see [Linux and Windows](../README.md#linux-and-windows) in the README.
+Setting `ONNXRUNTIME_VERSION` doesn't help, because those plugin versions download every ONNX Runtime version from there. Upgrade to 1.10.0 or later, which downloads ONNX Runtime 1.28.0, the version Android, iOS and macOS use, from [masicai/onnxruntime-binaries](https://github.com/masicai/onnxruntime-binaries) instead. To download from somewhere else, see [Linux and Windows](../README.md#linux-and-windows) in the README.
 
 ### Linux and Windows: `Failed to download ONNX Runtime` or a SHA-256 mismatch
 `Failed to download ONNX Runtime <version> from <url>` means the URL isn't reachable or has no archive for that version; [Linux and Windows](../README.md#linux-and-windows) in the README explains how to pick another version or URL. A SHA-256 mismatch means the downloaded archive isn't the one pinned by the plugin or by `ONNXRUNTIME_SHA256`; the build deletes it and stops rather than use it.

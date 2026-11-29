@@ -1,3 +1,8 @@
+## 1.10.0
+* Run ONNX Runtime calls on a background thread on Windows and Linux, so inference and session creation no longer freeze the app window (#81, #88)
+* Fix clean Linux/Windows builds failing to download ONNX Runtime from Microsoft's GitHub releases, by downloading from `masicai/onnxruntime-binaries` (#80, #87)
+* Fix native memory leaks on Linux and Windows, including a copy of the tensor leaked on every `asList()`/`asFlattenedList()` call on Linux since 1.1.0 (#86)
+
 ## 1.9.1
 * Fix clean iOS/macOS SPM builds failing to download `onnxruntime_extensions` from `download.onnxruntime.ai`, which has been unavailable since 2026-11-20 (#83)
 * Recommend Swift Package Manager for iOS/macOS and document the Microsoft download outage (#80, #83)
