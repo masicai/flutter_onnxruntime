@@ -144,14 +144,6 @@ void FlutterOnnxruntimePlugin::DispatchToWorker(const flutter::MethodCall<flutte
     return;
   }
 
-  // method_call is only valid during this call, so the worker gets a copy of the arguments. The copy is held in a
-  // shared_ptr because the queued task must be copyable.
-  std::string method_name = method_call.method_name();
-  std::shared_ptr<flutter::EncodableValue> arguments;
-  if (method_call.arguments() != nullptr) {
-    arguments = std::make_shared<flutter::EncodableValue>(*method_call.arguments());
-  }
-
   // The call must be answered exactly once. This state guards that, and keeps the real result alive until the reply
   // runs on the platform thread.
   struct CompletionState {
@@ -159,36 +151,48 @@ void FlutterOnnxruntimePlugin::DispatchToWorker(const flutter::MethodCall<flutte
     std::atomic<bool> completed{false};
   };
   auto state = std::make_shared<CompletionState>();
-  state->target = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(result.release());
+  state->target = std::move(result);
 
-  pump->postTask([this, pump, state, handler, method_name = std::move(method_name),
-                  arguments = std::move(arguments)]() mutable {
-    std::unique_ptr<flutter::EncodableValue> call_arguments;
-    if (arguments != nullptr) {
-      call_arguments = std::make_unique<flutter::EncodableValue>(*arguments);
+  try {
+    // method_call is only valid during this call, so the worker gets its own copy, made once here. It is held in a
+    // shared_ptr because the queued task must be copyable.
+    std::unique_ptr<flutter::EncodableValue> arguments;
+    if (method_call.arguments() != nullptr) {
+      arguments = std::make_unique<flutter::EncodableValue>(*method_call.arguments());
     }
-    flutter::MethodCall<flutter::EncodableValue> call(method_name, std::move(call_arguments));
-    auto deferred = std::make_unique<DeferredMethodResult>(
-        [pump, state](std::function<void(flutter::MethodResult<flutter::EncodableValue> &)> completion) {
-          if (state->completed.exchange(true)) {
-            return;
-          }
-          pump->postCompletion([state, completion = std::move(completion)]() mutable { completion(*state->target); });
-        });
-    try {
-      (this->*handler)(call, std::move(deferred));
-    } catch (const std::exception &e) {
-      if (!state->completed.exchange(true)) {
-        std::string message = e.what();
-        pump->postCompletion(
-            [state, message = std::move(message)]() { state->target->Error("PLUGIN_ERROR", message, nullptr); });
+    auto call =
+        std::make_shared<flutter::MethodCall<flutter::EncodableValue>>(method_call.method_name(), std::move(arguments));
+
+    pump->postTask([this, pump, state, handler, call]() {
+      // Everything runs inside the try, so an exception such as running out of memory becomes an error reply instead
+      // of leaving the call unanswered
+      try {
+        auto deferred = std::make_unique<DeferredMethodResult>(
+            [pump, state](std::function<void(flutter::MethodResult<flutter::EncodableValue> &)> completion) {
+              if (state->completed.exchange(true)) {
+                return;
+              }
+              pump->postCompletion(
+                  [state, completion = std::move(completion)]() mutable { completion(*state->target); });
+            });
+        (this->*handler)(*call, std::move(deferred));
+      } catch (const std::exception &e) {
+        if (!state->completed.exchange(true)) {
+          std::string message = e.what();
+          pump->postCompletion(
+              [state, message = std::move(message)]() { state->target->Error("PLUGIN_ERROR", message, nullptr); });
+        }
+      } catch (...) {
+        if (!state->completed.exchange(true)) {
+          pump->postCompletion(
+              [state]() { state->target->Error("INTERNAL_ERROR", "Unknown error occurred", nullptr); });
+        }
       }
-    } catch (...) {
-      if (!state->completed.exchange(true)) {
-        pump->postCompletion([state]() { state->target->Error("INTERNAL_ERROR", "Unknown error occurred", nullptr); });
-      }
-    }
-  });
+    });
+  } catch (const std::exception &e) {
+    // Copying the arguments, which can hold a large tensor, may run out of memory. Nothing was queued, so reply here.
+    state->target->Error("PLUGIN_ERROR", e.what(), nullptr);
+  }
 }
 
 void FlutterOnnxruntimePlugin::HandleCreateOrtValue(

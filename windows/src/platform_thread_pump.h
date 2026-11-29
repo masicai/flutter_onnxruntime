@@ -35,7 +35,7 @@ public:
   // Create the message-only window and start the worker thread. Must be called on the platform thread.
   void start();
 
-  // Whether the message-only window exists. If it couldn't be created, the plugin runs calls inline instead.
+  // Whether the window and the worker are up. If start() couldn't create them, the plugin runs calls inline instead.
   bool isRunning() const { return window_.load() != nullptr; }
 
   // Discard the queued tasks, wait for the running one to finish, then destroy the window. Must be called on the

@@ -6,6 +6,7 @@
 
 #include "platform_thread_pump.h"
 
+#include <system_error>
 #include <utility>
 
 namespace flutter_onnxruntime {
@@ -51,12 +52,21 @@ void PlatformThreadPump::start() {
 
   HWND window =
       CreateWindowExW(0, kPumpWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, window_class.hInstance, this);
-  if (window != nullptr) {
-    SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+  if (window == nullptr) {
+    // isRunning() stays false, so the plugin runs calls inline
+    return;
   }
-  window_.store(window);
+  SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
-  worker_ = std::thread(&PlatformThreadPump::runWorker, this);
+  try {
+    worker_ = std::thread(&PlatformThreadPump::runWorker, this);
+  } catch (const std::system_error &) {
+    // Same fallback as a failed window: without a worker, queued tasks would never run
+    DestroyWindow(window);
+    return;
+  }
+  // Published last, so isRunning() is only true once both the window and the worker exist
+  window_.store(window);
 }
 
 void PlatformThreadPump::stop() {
@@ -123,7 +133,11 @@ void PlatformThreadPump::runWorker() {
       tasks_.pop_front();
     }
     if (task) {
-      task();
+      try {
+        task();
+      } catch (...) {
+        // An exception escaping the thread function would call std::terminate and close the app
+      }
     }
   }
 }
