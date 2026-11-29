@@ -6,7 +6,6 @@
 
 #include "platform_thread_pump.h"
 
-#include <system_error>
 #include <utility>
 
 namespace flutter_onnxruntime {
@@ -15,8 +14,9 @@ namespace {
 
 constexpr wchar_t kPumpWindowClass[] = L"FlutterOnnxRuntimePlatformPump";
 constexpr wchar_t kCompletionMessageName[] = L"FlutterOnnxRuntime.Completion";
-// Only used if RegisterWindowMessageW fails. WM_APP-based IDs can't collide with the messages Windows defines.
-constexpr UINT kFallbackCompletionMessage = WM_APP + 0x4F4E; // 'ON'
+// Only used if RegisterWindowMessageW fails. WM_APP through 0xBFFF is reserved for private messages, so it can't
+// collide with the messages Windows defines or the ones RegisterWindowMessageW hands out.
+constexpr UINT kFallbackCompletionMessage = WM_APP + 1;
 
 // Get the module that contains proc, so the window class is registered against the plugin DLL rather than the app
 HINSTANCE moduleHandleForProc(WNDPROC proc) {
@@ -60,8 +60,9 @@ void PlatformThreadPump::start() {
 
   try {
     worker_ = std::thread(&PlatformThreadPump::runWorker, this);
-  } catch (const std::system_error &) {
-    // Same fallback as a failed window: without a worker, queued tasks would never run
+  } catch (...) {
+    // Same fallback as a failed window: without a worker, queued tasks would never run. This catches everything since
+    // MSVC's std::thread throws std::bad_alloc as well as std::system_error.
     DestroyWindow(window);
     return;
   }
@@ -110,13 +111,21 @@ void PlatformThreadPump::postCompletion(std::function<void()> completion) {
   if (window == nullptr || message == 0) {
     return;
   }
+  bool needs_wakeup = false;
   {
     std::lock_guard<std::mutex> lock(completion_mutex_);
     completions_.push_back(std::move(completion));
+    needs_wakeup = !wakeup_pending_;
+    wakeup_pending_ = true;
   }
-  // Wake the platform thread's message loop, which runs the queued completions in windowProc. If the post fails (the
-  // thread's message queue is full), the completion stays queued and runs with the next one.
-  PostMessageW(window, message, 0, 0);
+  // Wake the platform thread's message loop, which runs the queued completions in windowProc. One message drains all of
+  // them, so post only when none is pending: a burst of calls then can't fill the thread's message queue, which is
+  // capped at 10,000 posted messages and shared with the Flutter engine.
+  if (needs_wakeup && !PostMessageW(window, message, 0, 0)) {
+    // Something else filled the queue. Let the next completion post again; until then this one stays queued.
+    std::lock_guard<std::mutex> lock(completion_mutex_);
+    wakeup_pending_ = false;
+  }
 }
 
 void PlatformThreadPump::runWorker() {
@@ -147,6 +156,7 @@ void PlatformThreadPump::drainCompletions() {
   {
     std::lock_guard<std::mutex> lock(completion_mutex_);
     completions.swap(completions_);
+    wakeup_pending_ = false;
   }
   for (std::function<void()> &completion : completions) {
     if (!completion) {

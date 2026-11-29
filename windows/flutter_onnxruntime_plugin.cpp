@@ -167,25 +167,36 @@ void FlutterOnnxruntimePlugin::DispatchToWorker(const flutter::MethodCall<flutte
       // Everything runs inside the try, so an exception such as running out of memory becomes an error reply instead
       // of leaving the call unanswered
       try {
+        // completed is only set once a reply is queued: if queuing throws, the handler's catch can still send an error
         auto deferred = std::make_unique<DeferredMethodResult>(
             [pump, state](std::function<void(flutter::MethodResult<flutter::EncodableValue> &)> completion) {
-              if (state->completed.exchange(true)) {
+              if (state->completed.load()) {
                 return;
               }
-              pump->postCompletion(
-                  [state, completion = std::move(completion)]() mutable { completion(*state->target); });
+              pump->postCompletion([state, completion = std::move(completion)]() mutable {
+                try {
+                  completion(*state->target);
+                } catch (const std::exception &e) {
+                  // The reply is encoded before it is sent, so if encoding fails (e.g. out of memory on a large
+                  // tensor), nothing has been sent yet and an error reply still goes through
+                  state->target->Error("PLUGIN_ERROR", e.what(), nullptr);
+                }
+              });
+              state->completed.store(true);
             });
         (this->*handler)(*call, std::move(deferred));
       } catch (const std::exception &e) {
-        if (!state->completed.exchange(true)) {
+        if (!state->completed.load()) {
           std::string message = e.what();
           pump->postCompletion(
               [state, message = std::move(message)]() { state->target->Error("PLUGIN_ERROR", message, nullptr); });
+          state->completed.store(true);
         }
       } catch (...) {
-        if (!state->completed.exchange(true)) {
+        if (!state->completed.load()) {
           pump->postCompletion(
               [state]() { state->target->Error("INTERNAL_ERROR", "Unknown error occurred", nullptr); });
+          state->completed.store(true);
         }
       }
     });

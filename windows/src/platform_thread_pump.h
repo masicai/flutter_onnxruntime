@@ -65,6 +65,8 @@ private:
 
   std::mutex completion_mutex_;
   std::deque<std::function<void()>> completions_;
+  // Whether a wake-up message has been posted and not handled yet
+  bool wakeup_pending_ = false;
 };
 
 } // namespace flutter_onnxruntime
