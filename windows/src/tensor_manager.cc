@@ -171,7 +171,7 @@ std::string TensorManager::createStringTensor(const std::vector<std::string> &da
     std::string tensor_id = generateTensorId();
 
     // Create a C-style array of const char* for ONNX Runtime
-    const char **tensor_data = new const char *[data.size()];
+    std::vector<const char *> tensor_data(data.size());
     for (size_t i = 0; i < data.size(); i++) {
       tensor_data[i] = data[i].c_str();
     }
@@ -184,9 +184,7 @@ std::string TensorManager::createStringTensor(const std::vector<std::string> &da
     auto tensor = Ort::Value::CreateTensor(allocator, shape.data(), shape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_STRING);
 
     // Fill the tensor with string data
-    Ort::ThrowOnError(Ort::GetApi().FillStringTensor(tensor, tensor_data, data.size()));
-
-    delete[] tensor_data;
+    Ort::ThrowOnError(Ort::GetApi().FillStringTensor(tensor, tensor_data.data(), data.size()));
 
     tensors_[tensor_id] = std::make_unique<Ort::Value>(std::move(tensor));
     tensor_types_[tensor_id] = "string";
