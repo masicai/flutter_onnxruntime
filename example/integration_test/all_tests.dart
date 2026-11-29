@@ -1407,29 +1407,37 @@ void main() {
     }, skip: kIsWeb);
 
     testWidgets('Running inference and reading outputs does not leak native memory', (WidgetTester tester) async {
-      final session = await OnnxRuntime().createSessionFromAsset('assets/models/transpose_and_avg_model_fp32.onnx');
       const batch = numElements ~/ 6; // A is [batch, 2, 3] and B is [batch, 3, 2], about 4 MiB each
       const batchElements = batch * 6;
       final dataA = Float32List(batchElements)..fillRange(0, batchElements, 1.0);
       final dataB = Float32List(batchElements)..fillRange(0, batchElements, 2.0);
-      final inputA = await OrtValue.fromList(dataA, [batch, 2, 3]);
-      final inputB = await OrtValue.fromList(dataB, [batch, 3, 2]);
+      // Release everything even when an expectation fails, so a failure here doesn't hold native memory for later tests
+      OrtSession? session;
+      OrtValue? inputA;
+      OrtValue? inputB;
       try {
+        session = await OnnxRuntime().createSessionFromAsset('assets/models/transpose_and_avg_model_fp32.onnx');
+        inputA = await OrtValue.fromList(dataA, [batch, 2, 3]);
+        inputB = await OrtValue.fromList(dataB, [batch, 3, 2]);
+        final inputs = {'A': inputA, 'B': inputB};
         await _expectNoRssGrowth('run() + asFlattenedList()', bytesPerIteration: batchElements * 4, () async {
-          final outputs = await session.run({'A': inputA, 'B': inputB});
-          final output = outputs['C']!;
-          expect(output.shape, [batch, 2, 3]);
-          final data = await output.asFlattenedList();
-          expect(data.length, batchElements);
-          expect(data.first, 1.5);
-          for (final value in outputs.values) {
-            await value.dispose();
+          final outputs = await session!.run(inputs);
+          try {
+            final output = outputs['C']!;
+            expect(output.shape, [batch, 2, 3]);
+            final data = await output.asFlattenedList();
+            expect(data.length, batchElements);
+            expect(data.first, 1.5);
+          } finally {
+            for (final value in outputs.values) {
+              await value.dispose();
+            }
           }
         });
       } finally {
-        await inputA.dispose();
-        await inputB.dispose();
-        await session.close();
+        await inputA?.dispose();
+        await inputB?.dispose();
+        await session?.close();
       }
     }, skip: kIsWeb);
   });
