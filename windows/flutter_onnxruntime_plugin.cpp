@@ -17,10 +17,17 @@
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
 
+#include <atomic>
+#include <exception>
+#include <functional>
 #include <memory>
 #include <sstream>
+#include <string>
+#include <utility>
 
 // Include our implementation headers
+#include "src/deferred_method_result.h"
+#include "src/platform_thread_pump.h"
 #include "src/session_manager.h"
 #include "src/tensor_manager.h"
 #include "src/value_conversion.h"
@@ -55,9 +62,13 @@ void FlutterOnnxruntimePlugin::RegisterWithRegistrar(flutter::PluginRegistrarWin
   registrar->AddPlugin(std::move(plugin));
 }
 
-FlutterOnnxruntimePlugin::FlutterOnnxruntimePlugin() : impl_(std::make_unique<FlutterOnnxruntimePluginImpl>()) {}
+FlutterOnnxruntimePlugin::FlutterOnnxruntimePlugin()
+    : impl_(std::make_unique<FlutterOnnxruntimePluginImpl>()), pump_(std::make_unique<PlatformThreadPump>()) {
+  pump_->start();
+}
 
-FlutterOnnxruntimePlugin::~FlutterOnnxruntimePlugin() {}
+// Stop the worker before impl_ is destroyed, since a running task uses the managers
+FlutterOnnxruntimePlugin::~FlutterOnnxruntimePlugin() { pump_->stop(); }
 
 void FlutterOnnxruntimePlugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue> &method_call,
@@ -77,46 +88,122 @@ void FlutterOnnxruntimePlugin::HandleMethodCall(
     return;
   }
 
+  // The methods below run on one worker thread: ONNX Runtime calls can take long enough to freeze the window if they
+  // run on the platform thread, which also runs the Win32 message loop. A single worker also keeps the calls in order,
+  // like the background task queue on Android, iOS and macOS.
+
   // OrtValue-related methods
   if (method_name == "createOrtValue") {
-    HandleCreateOrtValue(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleCreateOrtValue);
     return;
   } else if (method_name == "convertOrtValue") {
-    HandleConvertOrtValue(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleConvertOrtValue);
     return;
   } else if (method_name == "getOrtValueData") {
-    HandleGetOrtValueData(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetOrtValueData);
     return;
   } else if (method_name == "releaseOrtValue") {
-    HandleReleaseOrtValue(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleReleaseOrtValue);
     return;
   }
 
   // Session-related methods
   if (method_name == "createSession") {
-    HandleCreateSession(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleCreateSession);
     return;
   } else if (method_name == "getAvailableProviders") {
-    HandleGetAvailableProviders(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetAvailableProviders);
     return;
   } else if (method_name == "runInference") {
-    HandleRunInference(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleRunInference);
     return;
   } else if (method_name == "closeSession") {
-    HandleCloseSession(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleCloseSession);
     return;
   } else if (method_name == "getMetadata") {
-    HandleGetMetadata(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetMetadata);
     return;
   } else if (method_name == "getInputInfo") {
-    HandleGetInputInfo(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetInputInfo);
     return;
   } else if (method_name == "getOutputInfo") {
-    HandleGetOutputInfo(method_call, std::move(result));
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetOutputInfo);
     return;
   }
 
   result->NotImplemented();
+}
+
+void FlutterOnnxruntimePlugin::DispatchToWorker(const flutter::MethodCall<flutter::EncodableValue> &method_call,
+                                                std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result,
+                                                PluginHandler handler) {
+  PlatformThreadPump *pump = pump_.get();
+  if (!pump->isRunning()) {
+    // The pump couldn't start, so run inline: a stalled window is better than calls that never get a reply
+    (this->*handler)(method_call, std::move(result));
+    return;
+  }
+
+  // The call must be answered exactly once. This state guards that, and keeps the real result alive until the reply
+  // runs on the platform thread.
+  struct CompletionState {
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> target;
+    std::atomic<bool> completed{false};
+  };
+  auto state = std::make_shared<CompletionState>();
+  state->target = std::move(result);
+
+  try {
+    // method_call is only valid during this call, so the worker gets its own copy, made once here. It is held in a
+    // shared_ptr because the queued task must be copyable.
+    std::unique_ptr<flutter::EncodableValue> arguments;
+    if (method_call.arguments() != nullptr) {
+      arguments = std::make_unique<flutter::EncodableValue>(*method_call.arguments());
+    }
+    auto call =
+        std::make_shared<flutter::MethodCall<flutter::EncodableValue>>(method_call.method_name(), std::move(arguments));
+
+    pump->postTask([this, pump, state, handler, call]() {
+      // Everything runs inside the try, so an exception such as running out of memory becomes an error reply instead
+      // of leaving the call unanswered
+      try {
+        // completed is only set once a reply is queued: if queuing throws, the handler's catch can still send an error
+        auto deferred = std::make_unique<DeferredMethodResult>(
+            [pump, state](std::function<void(flutter::MethodResult<flutter::EncodableValue> &)> completion) {
+              if (state->completed.load()) {
+                return;
+              }
+              pump->postCompletion([state, completion = std::move(completion)]() mutable {
+                try {
+                  completion(*state->target);
+                } catch (const std::exception &e) {
+                  // The reply is encoded before it is sent, so if encoding fails (e.g. out of memory on a large
+                  // tensor), nothing has been sent yet and an error reply still goes through
+                  state->target->Error("PLUGIN_ERROR", e.what(), nullptr);
+                }
+              });
+              state->completed.store(true);
+            });
+        (this->*handler)(*call, std::move(deferred));
+      } catch (const std::exception &e) {
+        if (!state->completed.load()) {
+          std::string message = e.what();
+          pump->postCompletion(
+              [state, message = std::move(message)]() { state->target->Error("PLUGIN_ERROR", message, nullptr); });
+          state->completed.store(true);
+        }
+      } catch (...) {
+        if (!state->completed.load()) {
+          pump->postCompletion(
+              [state]() { state->target->Error("INTERNAL_ERROR", "Unknown error occurred", nullptr); });
+          state->completed.store(true);
+        }
+      }
+    });
+  } catch (const std::exception &e) {
+    // Copying the arguments, which can hold a large tensor, may run out of memory. Nothing was queued, so reply here.
+    state->target->Error("PLUGIN_ERROR", e.what(), nullptr);
+  }
 }
 
 void FlutterOnnxruntimePlugin::HandleCreateOrtValue(

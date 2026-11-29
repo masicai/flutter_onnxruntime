@@ -14,8 +14,9 @@
 
 namespace flutter_onnxruntime {
 
-// Forward declaration
+// Forward declarations
 class FlutterOnnxruntimePluginImpl;
+class PlatformThreadPump;
 
 class FlutterOnnxruntimePlugin : public flutter::Plugin {
 public:
@@ -30,9 +31,19 @@ public:
   FlutterOnnxruntimePlugin &operator=(const FlutterOnnxruntimePlugin &) = delete;
 
 private:
+  // One of the method handlers below
+  using PluginHandler =
+      void (FlutterOnnxruntimePlugin::*)(const flutter::MethodCall<flutter::EncodableValue> &,
+                                         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>);
+
   // Called when a method is called on this plugin's channel from Dart.
   void HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue> &method_call,
                         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  // Run handler on the worker thread and send its reply on the platform thread, so that long ONNX Runtime calls don't
+  // block the Win32 message loop
+  void DispatchToWorker(const flutter::MethodCall<flutter::EncodableValue> &method_call,
+                        std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result, PluginHandler handler);
 
   // Session management method handlers
   void HandleCreateSession(const flutter::MethodCall<flutter::EncodableValue> &method_call,
@@ -71,6 +82,9 @@ private:
 
   // Private implementation
   std::unique_ptr<FlutterOnnxruntimePluginImpl> impl_;
+
+  // Runs the method handlers off the platform thread
+  std::unique_ptr<PlatformThreadPump> pump_;
 };
 
 } // namespace flutter_onnxruntime
