@@ -348,7 +348,9 @@ void TensorManager::storeTensor(const std::string &tensor_id, Ort::Value &&tenso
     ONNXTensorElementDataType element_type = tensor_info.GetElementType();
     tensor_types_[tensor_id] = SessionManager::getElementTypeString(element_type);
   } catch (const std::exception &) {
-    // Handle exception - just log and rethrow as needed
+    tensors_.erase(tensor_id);
+    tensor_shapes_.erase(tensor_id);
+    tensor_types_.erase(tensor_id);
     throw;
   }
 }
