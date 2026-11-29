@@ -1,9 +1,6 @@
-## Unreleased
-* Windows: run session creation, inference, and tensor operations on a
-  background worker thread and reply on the platform thread. Android, iOS, and
-  macOS already use a background task queue; the Windows plugin previously
-  blocked the Win32 message loop, which made the host application window
-  unresponsive while inference was running.
+## 1.9.1
+* Fix clean iOS/macOS SPM builds failing to download `onnxruntime_extensions` from `download.onnxruntime.ai`, which has been unavailable since 2026-11-20 (#83)
+* Recommend Swift Package Manager for iOS/macOS and document the Microsoft download outage (#80, #83)
 
 ## 1.9.0
 * Upgrade ONNX Runtime to 1.28.x across the platforms
