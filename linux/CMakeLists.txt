@@ -201,8 +201,14 @@ if(NOT USE_SYSTEM_ONNXRUNTIME)
 endif()
 
 # Any new source files that you add to the plugin should be added here.
-list(APPEND PLUGIN_SOURCES "src/flutter_onnxruntime_plugin.cc" "src/session_manager.cc" "src/value_conversion.cc"
-     "src/tensor_manager.cc")
+list(
+  APPEND
+  PLUGIN_SOURCES
+  "src/flutter_onnxruntime_plugin.cc"
+  "src/session_manager.cc"
+  "src/value_conversion.cc"
+  "src/tensor_manager.cc"
+  "src/serial_worker.cc")
 
 # Define the plugin library target. Its name must not be changed (see comment on PLUGIN_NAME above).
 add_library(${PLUGIN_NAME} SHARED ${PLUGIN_SOURCES})
@@ -260,6 +266,10 @@ target_include_directories(${PLUGIN_NAME} PRIVATE ${ONNXRUNTIME_INCLUDE_DIRS})
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 
+# The method handlers run on a std::thread (see src/serial_worker.h), which needs libpthread before glibc 2.34
+find_package(Threads REQUIRED)
+target_link_libraries(${PLUGIN_NAME} PRIVATE Threads::Threads)
+
 # Link against ONNX Runtime
 target_link_libraries(${PLUGIN_NAME} PRIVATE ${ONNXRUNTIME_LIBRARIES})
 
@@ -315,7 +325,7 @@ if(${include_${PROJECT_NAME}_tests})
 
     # The plugin's exported API is not very useful for unit testing, so build the sources directly into the test binary
     # rather than using the shared library.
-    add_executable(${TEST_RUNNER} test/flutter_onnxruntime_plugin_test.cc ${PLUGIN_SOURCES})
+    add_executable(${TEST_RUNNER} test/flutter_onnxruntime_plugin_test.cc test/serial_worker_test.cc ${PLUGIN_SOURCES})
 
     # Dedicated binary: the issue #73 regression only reproduces before any Ort::Env exists in the process, since the
     # ONNX operator schemas holding the affected constants are registered once per process. Compile only the source
@@ -326,7 +336,8 @@ if(${include_${PROJECT_NAME}_tests})
     foreach(TARGET ${TEST_RUNNER} ${LOCALE_TEST_RUNNER})
       apply_standard_settings(${TARGET})
       target_include_directories(${TARGET} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" ${ONNXRUNTIME_INCLUDE_DIRS})
-      target_link_libraries(${TARGET} PRIVATE flutter PkgConfig::GTK ${ONNXRUNTIME_LIBRARIES} gtest_main gmock)
+      target_link_libraries(${TARGET} PRIVATE flutter PkgConfig::GTK ${ONNXRUNTIME_LIBRARIES} Threads::Threads
+                                              gtest_main gmock)
     endforeach()
 
     # Enable automatic test discovery.
