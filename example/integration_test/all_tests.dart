@@ -1384,6 +1384,88 @@ void main() {
       await output.dispose();
     });
   });
+
+  // Native memory leaks don't show up in the Dart heap, only in the process RSS. The tests above use tensors too small
+  // for a leak to be visible, so these push a 4 MiB tensor through the plugin on every iteration: a per-call leak of the
+  // tensor data then grows RSS by hundreds of MiB. Regression guard for the Linux getOrtValueData FlValue leak that
+  // leaked a copy of the tensor on every read from v1.1.0 to v1.9.1.
+  // ProcessInfo.currentRss is not available on web, and web keeps tensors in JS memory anyway.
+  group('Native memory leak tests', () {
+    const numElements = 1 << 20; // 1M float32 values = 4 MiB
+
+    testWidgets('Reading tensor data does not leak native memory', (WidgetTester tester) async {
+      final tensor = await OrtValue.fromList(Float32List(numElements)..fillRange(0, numElements, 1.5), [numElements]);
+      try {
+        // asList() goes through the same native call; asFlattenedList() keeps Dart-side garbage out of the measurement
+        await _expectNoRssGrowth('asFlattenedList()', bytesPerIteration: numElements * 4, () async {
+          final data = await tensor.asFlattenedList();
+          expect(data.length, numElements);
+        });
+      } finally {
+        await tensor.dispose();
+      }
+    }, skip: kIsWeb);
+
+    testWidgets('Running inference and reading outputs does not leak native memory', (WidgetTester tester) async {
+      final session = await OnnxRuntime().createSessionFromAsset('assets/models/transpose_and_avg_model_fp32.onnx');
+      const batch = numElements ~/ 6; // A is [batch, 2, 3] and B is [batch, 3, 2], about 4 MiB each
+      const batchElements = batch * 6;
+      final dataA = Float32List(batchElements)..fillRange(0, batchElements, 1.0);
+      final dataB = Float32List(batchElements)..fillRange(0, batchElements, 2.0);
+      final inputA = await OrtValue.fromList(dataA, [batch, 2, 3]);
+      final inputB = await OrtValue.fromList(dataB, [batch, 3, 2]);
+      try {
+        await _expectNoRssGrowth('run() + asFlattenedList()', bytesPerIteration: batchElements * 4, () async {
+          final outputs = await session.run({'A': inputA, 'B': inputB});
+          final output = outputs['C']!;
+          expect(output.shape, [batch, 2, 3]);
+          final data = await output.asFlattenedList();
+          expect(data.length, batchElements);
+          expect(data.first, 1.5);
+          for (final value in outputs.values) {
+            await value.dispose();
+          }
+        });
+      } finally {
+        await inputA.dispose();
+        await inputB.dispose();
+        await session.close();
+      }
+    }, skip: kIsWeb);
+  });
+}
+
+/// Runs [body] repeatedly and fails if the process RSS grows as if each call leaked half or more of its payload.
+///
+/// Warm-up iterations let the Dart heap, the platform heap and the native allocator reach steady state first. A
+/// per-call leak of the [bytesPerIteration] payload grows RSS by at least the full payload per call, while GC and
+/// allocator noise stays far below half of it.
+Future<void> _expectNoRssGrowth(String label, Future<void> Function() body, {required int bytesPerIteration}) async {
+  const warmUpIterations = 20;
+  const iterations = 100;
+  String mib(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1);
+
+  for (var i = 0; i < warmUpIterations; i++) {
+    await body();
+  }
+  final rssBefore = ProcessInfo.currentRss;
+  for (var i = 0; i < iterations; i++) {
+    await body();
+  }
+  final growth = ProcessInfo.currentRss - rssBefore;
+  final limit = iterations * bytesPerIteration ~/ 2;
+
+  if (_enableBenchmarkPrints) {
+    // ignore: avoid_print
+    print('$label: RSS grew ${mib(growth)} MiB over $iterations iterations (limit ${mib(limit)} MiB)');
+  }
+  expect(
+    growth,
+    lessThan(limit),
+    reason:
+        '$label: RSS grew ${mib(growth)} MiB over $iterations iterations of a ${mib(bytesPerIteration)} MiB payload '
+        '(limit ${mib(limit)} MiB), which points to a native memory leak',
+  );
 }
 
 /// Prints benchmark results for data transfer operations.
