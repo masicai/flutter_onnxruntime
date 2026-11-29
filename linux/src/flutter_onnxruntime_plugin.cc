@@ -10,13 +10,13 @@
 #include <gtk/gtk.h>
 #include <sys/utsname.h>
 
+#include "serial_worker.h"
 #include "session_manager.h"
 #include "tensor_manager.h"
 #include "value_conversion.h"
 #include <cstring>
-#include <map>
+#include <exception>
 #include <memory>
-#include <mutex>
 #include <onnxruntime_cxx_api.h>
 #include <string>
 #include <unordered_map>
@@ -24,6 +24,8 @@
 #define FLUTTER_ONNXRUNTIME_PLUGIN(obj)                                                                                \
   (G_TYPE_CHECK_INSTANCE_CAST((obj), flutter_onnxruntime_plugin_get_type(), FlutterOnnxruntimePlugin))
 
+// GObject zero-fills this struct without running C++ constructors, so it only holds pointers. The objects they point
+// to are created in init and destroyed in dispose.
 struct _FlutterOnnxruntimePlugin {
   GObject parent_instance;
 
@@ -33,11 +35,8 @@ struct _FlutterOnnxruntimePlugin {
   // TensorManager for handling OrtValue objects
   TensorManager *tensor_manager;
 
-  // Maps to store value data
-  std::map<std::string, void *> values;
-
-  // Mutex for thread safety
-  std::mutex mutex;
+  // Runs the method handlers off the main thread
+  SerialWorker *worker;
 };
 
 G_DEFINE_TYPE(FlutterOnnxruntimePlugin, flutter_onnxruntime_plugin, g_object_get_type())
@@ -46,6 +45,10 @@ G_DEFINE_TYPE(FlutterOnnxruntimePlugin, flutter_onnxruntime_plugin, g_object_get
 static void flutter_onnxruntime_plugin_dispose(GObject *object);
 static void flutter_onnxruntime_plugin_handle_method_call(FlutterOnnxruntimePlugin *self, FlMethodCall *method_call);
 static void method_call_handler(FlMethodChannel *channel, FlMethodCall *method_call, gpointer user_data);
+static void application_shutdown_cb(GApplication *application, gpointer user_data);
+
+// One of the handlers below that run on the worker thread
+typedef FlMethodResponse *(*MethodHandler)(FlutterOnnxruntimePlugin *self, FlValue *args);
 
 // Helper function to get platform version
 static FlMethodResponse *get_platform_version();
@@ -103,10 +106,16 @@ static void flutter_onnxruntime_plugin_class_init(FlutterOnnxruntimePluginClass 
 static void flutter_onnxruntime_plugin_init(FlutterOnnxruntimePlugin *self) {
   self->session_manager = new SessionManager();
   self->tensor_manager = new TensorManager();
+  self->worker = new SerialWorker();
 }
 
 static void flutter_onnxruntime_plugin_dispose(GObject *object) {
   FlutterOnnxruntimePlugin *self = FLUTTER_ONNXRUNTIME_PLUGIN(object);
+
+  // Stop the worker before freeing the managers that its running call uses. The worker never holds a reference to the
+  // plugin, so dispose always runs on the main thread.
+  delete self->worker;
+  self->worker = nullptr;
 
   // Clean up tensor manager before session manager: SessionManager owns the
   // Ort::Env, which must outlive every ORT object, including stored tensors.
@@ -115,9 +124,6 @@ static void flutter_onnxruntime_plugin_dispose(GObject *object) {
   self->tensor_manager = nullptr;
   delete self->session_manager;
   self->session_manager = nullptr;
-
-  std::lock_guard<std::mutex> lock(self->mutex);
-  self->values.clear();
 
   G_OBJECT_CLASS(flutter_onnxruntime_plugin_parent_class)->dispose(object);
 }
@@ -134,7 +140,25 @@ void flutter_onnxruntime_plugin_register_with_registrar(FlPluginRegistrar *regis
   // Setup method call handler
   fl_method_channel_set_method_call_handler(channel, method_call_handler, g_object_ref(plugin), g_object_unref);
 
+  // The Linux runner quits the application without disposing the engine, so dispose doesn't run before the process
+  // exits. Stop the worker when the application shuts down instead: a call still running during exit would race with
+  // the static destructors of ONNX Runtime and the C++ runtime.
+  GApplication *application = g_application_get_default();
+  if (application != nullptr) {
+    g_signal_connect_object(application, "shutdown", G_CALLBACK(application_shutdown_cb), plugin,
+                            static_cast<GConnectFlags>(0));
+  }
+
   g_object_unref(plugin);
+}
+
+// Runs on the main thread once the main loop has ended, before the process exits
+static void application_shutdown_cb(GApplication *application, gpointer user_data) {
+  FlutterOnnxruntimePlugin *self = FLUTTER_ONNXRUNTIME_PLUGIN(user_data);
+  if (self->worker != nullptr) {
+    // A call that arrives after this runs inline
+    self->worker->stop();
+  }
 }
 
 // Method call handler function
@@ -143,50 +167,121 @@ static void method_call_handler(FlMethodChannel *channel, FlMethodCall *method_c
   flutter_onnxruntime_plugin_handle_method_call(self, method_call);
 }
 
-// Handler for method calls from Dart
-static void flutter_onnxruntime_plugin_handle_method_call(FlutterOnnxruntimePlugin *self, FlMethodCall *method_call) {
-  g_autoptr(FlMethodResponse) response = nullptr;
-  const gchar *method = fl_method_call_get_name(method_call);
-  FlValue *args = fl_method_call_get_args(method_call);
+// A method call on its way through the worker. Its reference to the call also keeps the call's arguments alive, so the
+// handler reads them in place rather than from a copy.
+typedef struct {
+  // Not a reference: dispose stops the worker before it frees anything the handler uses
+  FlutterOnnxruntimePlugin *self;
+  MethodHandler handler;
+  FlMethodCall *method_call;
+  FlMethodResponse *response;
+} PendingCall;
 
-  // Dispatch the call to the appropriate handler function.
-  // Each handler function now directly returns an FlMethodResponse.
-  if (strcmp(method, "getPlatformVersion") == 0) {
-    response = get_platform_version();
-  } else if (strcmp(method, "createSession") == 0) {
-    response = create_session(self, args);
-  } else if (strcmp(method, "getAvailableProviders") == 0) {
-    response = get_available_providers(self, args);
-  } else if (strcmp(method, "runInference") == 0) {
-    response = run_inference(self, args);
-  } else if (strcmp(method, "closeSession") == 0) {
-    response = close_session(self, args);
-  } else if (strcmp(method, "getMetadata") == 0) {
-    response = get_metadata(self, args);
-  } else if (strcmp(method, "getInputInfo") == 0) {
-    response = get_input_info(self, args);
-  } else if (strcmp(method, "getOutputInfo") == 0) {
-    response = get_output_info(self, args);
-  } else if (strcmp(method, "createOrtValue") == 0) {
-    response = create_ort_value(self, args);
-  } else if (strcmp(method, "convertOrtValue") == 0) {
-    response = convert_ort_value(self, args);
-  } else if (strcmp(method, "getOrtValueData") == 0) {
-    response = get_ort_value_data(self, args);
-  } else if (strcmp(method, "releaseOrtValue") == 0) {
-    response = release_ort_value(self, args);
-  } else {
-    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+static void pending_call_free(gpointer data) {
+  PendingCall *pending = static_cast<PendingCall *>(data);
+  g_clear_object(&pending->response);
+  g_clear_object(&pending->method_call);
+  g_free(pending);
+}
+
+// Run the handler and keep its response, turning an exception that escapes it into an error response. The handlers
+// catch their own errors, but a few calls sit outside their try blocks, and an exception escaping the worker's task
+// would close the app.
+static void run_handler(PendingCall *pending) {
+  FlMethodResponse *response = nullptr;
+  try {
+    response = pending->handler(pending->self, fl_method_call_get_args(pending->method_call));
+  } catch (const std::exception &e) {
+    response = FL_METHOD_RESPONSE(fl_method_error_response_new("PLUGIN_ERROR", e.what(), nullptr));
+  } catch (...) {
+    response = FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", "Unknown error occurred", nullptr));
   }
-
-  if (response != nullptr) {
-    fl_method_call_respond(method_call, response, nullptr);
-  } else {
+  if (response == nullptr) {
     // Fallback if no response was created (should ideally not happen)
     response =
         FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", "Failed to process method call", nullptr));
-    fl_method_call_respond(method_call, response, nullptr);
   }
+  pending->response = response;
+}
+
+// Send the handler's response. Runs on the main thread.
+static gboolean send_reply(gpointer data) {
+  PendingCall *pending = static_cast<PendingCall *>(data);
+  g_autoptr(GError) error = nullptr;
+  if (!fl_method_call_respond(pending->method_call, pending->response, &error)) {
+    // Nothing was sent if the response couldn't be encoded, so an error still gets through. If the engine is gone, this
+    // fails the same way, which is harmless. fl_method_call_respond's argument checks fail without setting error.
+    fl_method_call_respond_error(pending->method_call, "PLUGIN_ERROR",
+                                 error != nullptr ? error->message : "Failed to send the response", nullptr, nullptr);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+// Run handler on the worker thread and send its response on the main thread
+static void dispatch_to_worker(FlutterOnnxruntimePlugin *self, FlMethodCall *method_call, MethodHandler handler) {
+  PendingCall *pending = g_new0(PendingCall, 1);
+  pending->self = self;
+  pending->handler = handler;
+  pending->method_call = FL_METHOD_CALL(g_object_ref(method_call));
+
+  bool queued = self->worker != nullptr && self->worker->postTask([pending](bool cancelled) {
+    if (cancelled) {
+      // dispose or the application's shutdown is stopping the worker, on the main thread
+      fl_method_call_respond_error(pending->method_call, "PLUGIN_ERROR", "The plugin shut down before this call ran",
+                                   nullptr, nullptr);
+      pending_call_free(pending);
+      return;
+    }
+    run_handler(pending);
+    // Reply and release the call on the main thread, where the engine runs its own tasks. Sending a response is
+    // thread-safe, but releasing the call may not be: its arguments are an FlValue, whose reference count isn't
+    // atomic, and the call can hold the last references to embedder objects, which the embedder takes care to dispose
+    // on the main thread (see send_response in fl_binary_messenger.cc).
+    g_idle_add_full(G_PRIORITY_DEFAULT, send_reply, pending, pending_call_free);
+  });
+  if (!queued) {
+    // The worker's thread couldn't be created or the application is shutting down, so run inline: a stalled window is
+    // better than calls that never get a reply
+    run_handler(pending);
+    send_reply(pending);
+    pending_call_free(pending);
+  }
+}
+
+// The methods that run on the worker thread. ONNX Runtime calls can take long enough to freeze the app if they run on
+// the main thread, which draws the window and, since Flutter 3.41, also runs Dart. A single worker also keeps the calls
+// in order, like the background task queue on Android, iOS and macOS.
+static const struct {
+  const char *name;
+  MethodHandler handler;
+} kWorkerMethods[] = {
+    {"createSession", create_session},      {"getAvailableProviders", get_available_providers},
+    {"runInference", run_inference},        {"closeSession", close_session},
+    {"getMetadata", get_metadata},          {"getInputInfo", get_input_info},
+    {"getOutputInfo", get_output_info},     {"createOrtValue", create_ort_value},
+    {"convertOrtValue", convert_ort_value}, {"getOrtValueData", get_ort_value_data},
+    {"releaseOrtValue", release_ort_value},
+};
+
+// Handler for method calls from Dart
+static void flutter_onnxruntime_plugin_handle_method_call(FlutterOnnxruntimePlugin *self, FlMethodCall *method_call) {
+  const gchar *method = fl_method_call_get_name(method_call);
+
+  if (strcmp(method, "getPlatformVersion") == 0) {
+    g_autoptr(FlMethodResponse) response = get_platform_version();
+    fl_method_call_respond(method_call, response, nullptr);
+    return;
+  }
+
+  for (const auto &entry : kWorkerMethods) {
+    if (strcmp(method, entry.name) == 0) {
+      dispatch_to_worker(self, method_call, entry.handler);
+      return;
+    }
+  }
+
+  g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  fl_method_call_respond(method_call, response, nullptr);
 }
 
 // Implementation of method functions
@@ -869,8 +964,6 @@ static FlMethodResponse *convert_ort_value(FlutterOnnxruntimePlugin *self, FlVal
 
   std::string new_tensor_id;
   try {
-    std::lock_guard<std::mutex> lock(self->mutex);
-
     new_tensor_id = self->tensor_manager->convertTensor(value_id, target_type);
   } catch (const std::exception &e) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new("CONVERSION_ERROR", e.what(), nullptr));
