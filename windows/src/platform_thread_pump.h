@@ -30,12 +30,12 @@ namespace flutter_onnxruntime {
 /// result is delivered through [PostCompletion], whose callback is invoked on
 /// the platform thread by the message loop.
 class PlatformThreadPump {
- public:
+public:
   PlatformThreadPump();
   ~PlatformThreadPump();
 
-  PlatformThreadPump(const PlatformThreadPump&) = delete;
-  PlatformThreadPump& operator=(const PlatformThreadPump&) = delete;
+  PlatformThreadPump(const PlatformThreadPump &) = delete;
+  PlatformThreadPump &operator=(const PlatformThreadPump &) = delete;
 
   /// Starts the worker thread and creates the message-only window.
   /// Must be called on the platform thread.
@@ -57,9 +57,8 @@ class PlatformThreadPump {
   /// any thread.
   void PostCompletion(std::function<void()> completion);
 
- private:
-  static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam,
-                                     LPARAM lparam);
+private:
+  static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
   void RunWorker();
   void DrainCompletions();
@@ -77,6 +76,6 @@ class PlatformThreadPump {
   std::deque<std::function<void()>> completions_;
 };
 
-}  // namespace flutter_onnxruntime
+} // namespace flutter_onnxruntime
 
-#endif  // FLUTTER_ONNXRUNTIME_PLATFORM_THREAD_PUMP_H_
+#endif // FLUTTER_ONNXRUNTIME_PLATFORM_THREAD_PUMP_H_

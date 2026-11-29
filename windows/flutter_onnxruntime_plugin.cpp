@@ -63,8 +63,7 @@ void FlutterOnnxruntimePlugin::RegisterWithRegistrar(flutter::PluginRegistrarWin
 }
 
 FlutterOnnxruntimePlugin::FlutterOnnxruntimePlugin()
-    : impl_(std::make_unique<FlutterOnnxruntimePluginImpl>()),
-      pump_(std::make_unique<PlatformThreadPump>()) {
+    : impl_(std::make_unique<FlutterOnnxruntimePluginImpl>()), pump_(std::make_unique<PlatformThreadPump>()) {
   pump_->Start();
 }
 
@@ -95,58 +94,46 @@ void FlutterOnnxruntimePlugin::HandleMethodCall(
   // manager state single-threaded (the Android plugin does the same with a
   // background task queue plus a lock).
   if (method_name == "createSession") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleCreateSession);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleCreateSession);
     return;
   } else if (method_name == "getAvailableProviders") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleGetAvailableProviders);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetAvailableProviders);
     return;
   } else if (method_name == "runInference") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleRunInference);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleRunInference);
     return;
   } else if (method_name == "closeSession") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleCloseSession);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleCloseSession);
     return;
   } else if (method_name == "getMetadata") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleGetMetadata);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetMetadata);
     return;
   } else if (method_name == "getInputInfo") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleGetInputInfo);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetInputInfo);
     return;
   } else if (method_name == "getOutputInfo") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleGetOutputInfo);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetOutputInfo);
     return;
   } else if (method_name == "createOrtValue") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleCreateOrtValue);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleCreateOrtValue);
     return;
   } else if (method_name == "convertOrtValue") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleConvertOrtValue);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleConvertOrtValue);
     return;
   } else if (method_name == "getOrtValueData") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleGetOrtValueData);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleGetOrtValueData);
     return;
   } else if (method_name == "releaseOrtValue") {
-    DispatchToWorker(method_call, std::move(result),
-                     &FlutterOnnxruntimePlugin::HandleReleaseOrtValue);
+    DispatchToWorker(method_call, std::move(result), &FlutterOnnxruntimePlugin::HandleReleaseOrtValue);
     return;
   }
 
   result->NotImplemented();
 }
 
-void FlutterOnnxruntimePlugin::DispatchToWorker(
-    const flutter::MethodCall<flutter::EncodableValue> &method_call,
-    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result,
-    PluginHandler handler) {
+void FlutterOnnxruntimePlugin::DispatchToWorker(const flutter::MethodCall<flutter::EncodableValue> &method_call,
+                                                std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result,
+                                                PluginHandler handler) {
   PlatformThreadPump *pump = pump_.get();
   if (!pump->IsRunning()) {
     // The platform-thread pump could not start (for example, window creation
@@ -162,8 +149,7 @@ void FlutterOnnxruntimePlugin::DispatchToWorker(
   std::string method_name = method_call.method_name();
   std::shared_ptr<flutter::EncodableValue> arguments;
   if (method_call.arguments() != nullptr) {
-    arguments =
-        std::make_shared<flutter::EncodableValue>(*method_call.arguments());
+    arguments = std::make_shared<flutter::EncodableValue>(*method_call.arguments());
   }
 
   // A method call must be answered exactly once. The state guards the reply
@@ -173,44 +159,33 @@ void FlutterOnnxruntimePlugin::DispatchToWorker(
     std::atomic<bool> completed{false};
   };
   auto state = std::make_shared<CompletionState>();
-  state->target =
-      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
-          result.release());
+  state->target = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(result.release());
 
-  pump->PostTask([this, pump, state, handler,
-                  method_name = std::move(method_name),
+  pump->PostTask([this, pump, state, handler, method_name = std::move(method_name),
                   arguments = std::move(arguments)]() mutable {
     std::unique_ptr<flutter::EncodableValue> call_arguments;
     if (arguments != nullptr) {
-      call_arguments =
-          std::make_unique<flutter::EncodableValue>(*arguments);
+      call_arguments = std::make_unique<flutter::EncodableValue>(*arguments);
     }
-    flutter::MethodCall<flutter::EncodableValue> call(
-        method_name, std::move(call_arguments));
+    flutter::MethodCall<flutter::EncodableValue> call(method_name, std::move(call_arguments));
     auto deferred = std::make_unique<DeferredMethodResult>(
-        [pump, state](std::function<void(
-                           flutter::MethodResult<flutter::EncodableValue> &)>
-                          completion) {
+        [pump, state](std::function<void(flutter::MethodResult<flutter::EncodableValue> &)> completion) {
           if (state->completed.exchange(true)) {
             return;
           }
-          pump->PostCompletion([state, completion = std::move(completion)]()
-                                   mutable { completion(*state->target); });
+          pump->PostCompletion([state, completion = std::move(completion)]() mutable { completion(*state->target); });
         });
     try {
       (this->*handler)(call, std::move(deferred));
     } catch (const std::exception &error) {
       if (!state->completed.exchange(true)) {
         std::string message = error.what();
-        pump->PostCompletion([state, message = std::move(message)]() {
-          state->target->Error("PLUGIN_ERROR", message);
-        });
+        pump->PostCompletion(
+            [state, message = std::move(message)]() { state->target->Error("PLUGIN_ERROR", message); });
       }
     } catch (...) {
       if (!state->completed.exchange(true)) {
-        pump->PostCompletion([state]() {
-          state->target->Error("INTERNAL_ERROR", "Unknown error occurred");
-        });
+        pump->PostCompletion([state]() { state->target->Error("INTERNAL_ERROR", "Unknown error occurred"); });
       }
     }
   });

@@ -13,24 +13,22 @@ namespace flutter_onnxruntime {
 namespace {
 
 constexpr wchar_t kPumpWindowClass[] = L"FlutterOnnxRuntimePlatformPump";
-constexpr wchar_t kCompletionMessageName[] =
-    L"FlutterOnnxRuntime.Completion";
+constexpr wchar_t kCompletionMessageName[] = L"FlutterOnnxRuntime.Completion";
 // Used only if RegisterWindowMessageW fails, which would be highly unusual.
 // WM_APP-based ids are valid for PostMessage and cannot collide with the ones
 // Windows defines.
-constexpr UINT kFallbackCompletionMessage = WM_APP + 0x4F4E;  // 'ON'
+constexpr UINT kFallbackCompletionMessage = WM_APP + 0x4F4E; // 'ON'
 
 HINSTANCE ModuleHandleForProc(WNDPROC proc) {
   HMODULE module = nullptr;
-  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                          reinterpret_cast<LPCWSTR>(proc), &module)) {
     return module;
   }
   return GetModuleHandleW(nullptr);
 }
 
-}  // namespace
+} // namespace
 
 PlatformThreadPump::PlatformThreadPump() = default;
 
@@ -52,12 +50,10 @@ void PlatformThreadPump::Start() {
   // A second engine in the same process reuses the class; that is expected.
   RegisterClassExW(&window_class);
 
-  HWND window = CreateWindowExW(0, kPumpWindowClass, L"", 0, 0, 0, 0, 0,
-                                HWND_MESSAGE, nullptr, window_class.hInstance,
-                                this);
+  HWND window =
+      CreateWindowExW(0, kPumpWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, window_class.hInstance, this);
   if (window != nullptr) {
-    SetWindowLongPtrW(window, GWLP_USERDATA,
-                      reinterpret_cast<LONG_PTR>(this));
+    SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
   }
   window_.store(window);
 
@@ -121,8 +117,7 @@ void PlatformThreadPump::RunWorker() {
     std::function<void()> task;
     {
       std::unique_lock<std::mutex> lock(task_mutex_);
-      task_ready_.wait(lock,
-                       [this] { return stopping_ || !tasks_.empty(); });
+      task_ready_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
       if (tasks_.empty()) {
         // Stop() waits for queued tasks, so this only happens once they are
         // all done.
@@ -143,7 +138,7 @@ void PlatformThreadPump::DrainCompletions() {
     std::lock_guard<std::mutex> lock(completion_mutex_);
     completions.swap(completions_);
   }
-  for (std::function<void()>& completion : completions) {
+  for (std::function<void()> &completion : completions) {
     if (!completion) {
       continue;
     }
@@ -156,16 +151,13 @@ void PlatformThreadPump::DrainCompletions() {
 }
 
 // static
-LRESULT CALLBACK PlatformThreadPump::WindowProc(HWND window, UINT message,
-                                                WPARAM wparam, LPARAM lparam) {
-  auto* pump = reinterpret_cast<PlatformThreadPump*>(
-      GetWindowLongPtrW(window, GWLP_USERDATA));
-  if (pump != nullptr &&
-      message == pump->completion_message_.load()) {
+LRESULT CALLBACK PlatformThreadPump::WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+  auto *pump = reinterpret_cast<PlatformThreadPump *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+  if (pump != nullptr && message == pump->completion_message_.load()) {
     pump->DrainCompletions();
     return 0;
   }
   return DefWindowProcW(window, message, wparam, lparam);
 }
 
-}  // namespace flutter_onnxruntime
+} // namespace flutter_onnxruntime

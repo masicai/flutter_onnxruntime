@@ -35,11 +35,10 @@ public:
   FlutterOnnxruntimePlugin &operator=(const FlutterOnnxruntimePlugin &) = delete;
 
 private:
-  using PluginMethodResult =
-      flutter::MethodResult<flutter::EncodableValue>;
+  using PluginMethodResult = flutter::MethodResult<flutter::EncodableValue>;
   using PluginMethodCall = flutter::MethodCall<flutter::EncodableValue>;
-  using PluginHandler = void (FlutterOnnxruntimePlugin::*)(
-      const PluginMethodCall &, std::unique_ptr<PluginMethodResult>);
+  using PluginHandler = void (FlutterOnnxruntimePlugin::*)(const PluginMethodCall &,
+                                                           std::unique_ptr<PluginMethodResult>);
 
   // Called when a method is called on this plugin's channel from Dart.
   void HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue> &method_call,
@@ -48,10 +47,8 @@ private:
   // Runs |handler| on the background worker and delivers its result on the
   // platform thread. ONNX work must not run on the platform thread: that is
   // the thread pumping the Win32 message loop, so it also stalls the window.
-  void DispatchToWorker(
-      const flutter::MethodCall<flutter::EncodableValue> &method_call,
-      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result,
-      PluginHandler handler);
+  void DispatchToWorker(const flutter::MethodCall<flutter::EncodableValue> &method_call,
+                        std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result, PluginHandler handler);
 
   // Session management method handlers
   void HandleCreateSession(const flutter::MethodCall<flutter::EncodableValue> &method_call,
