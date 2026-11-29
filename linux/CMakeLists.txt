@@ -74,10 +74,10 @@ if(NOT USE_SYSTEM_ONNXRUNTIME)
   include(FetchContent)
 
   # ONNX Runtime version to download. The app can override it by setting ONNXRUNTIME_VERSION before the plugins are
-  # added. The default is deliberately not a cache variable, so a new default in a later plugin version takes effect
-  # without `flutter clean`.
+  # added, plus ONNXRUNTIME_URL for a version the mirror below doesn't publish. The default is deliberately not a cache
+  # variable, so a new default in a later plugin version takes effect without `flutter clean`.
   if("${ONNXRUNTIME_VERSION}" STREQUAL "")
-    set(ONNXRUNTIME_VERSION "1.28.3")
+    set(ONNXRUNTIME_VERSION "1.28.0")
   endif()
 
   # Debug output
@@ -97,41 +97,71 @@ if(NOT USE_SYSTEM_ONNXRUNTIME)
     message(FATAL_ERROR "Unsupported platform: ${CMAKE_SYSTEM_NAME}")
   endif()
 
-  # Set download URL with the release asset naming pattern
-  message(STATUS "Using ONNX Runtime version: ${ONNXRUNTIME_VERSION}")
-  set(ONNXRUNTIME_URL
-      "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}.tgz"
-  )
+  set(ONNXRUNTIME_ARCHIVE_NAME "onnxruntime-${ONNXRUNTIME_PLATFORM}-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}")
 
-  message(STATUS "Downloading ONNX Runtime from: ${ONNXRUNTIME_URL}")
-
-  # Create a directory for the downloaded library
-  set(ONNXRUNTIME_DOWNLOAD_DIR "${CMAKE_CURRENT_BINARY_DIR}/onnxruntime")
-
-  # Download and extract ONNX Runtime - using file(DOWNLOAD) for more direct control
-  if(NOT
-     EXISTS
-     "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime-linux-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}/include/onnxruntime_cxx_api.h"
-  )
-    message(STATUS "Downloading ONNX Runtime...")
-    file(MAKE_DIRECTORY ${ONNXRUNTIME_DOWNLOAD_DIR})
-
-    # Download the tarball
-    set(ONNXRUNTIME_TARBALL "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime.tgz")
-    file(DOWNLOAD ${ONNXRUNTIME_URL} ${ONNXRUNTIME_TARBALL} SHOW_PROGRESS)
-
-    # Extract the tarball
-    message(STATUS "Extracting ONNX Runtime...")
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar xzf ${ONNXRUNTIME_TARBALL}
-                    WORKING_DIRECTORY ${ONNXRUNTIME_DOWNLOAD_DIR})
-
-    # Clean up the tarball
-    file(REMOVE ${ONNXRUNTIME_TARBALL})
+  # Microsoft's GitHub release downloads have been gone since November 2026 (#80), so the archive comes from
+  # masicai/onnxruntime-binaries, which repackages Microsoft's signed NuGet package in the same layout. The app can
+  # download from elsewhere by setting ONNXRUNTIME_URL and pin that archive with ONNXRUNTIME_SHA256, the same way as
+  # ONNXRUNTIME_VERSION. The archive must hold a top-level ${ONNXRUNTIME_ARCHIVE_NAME} directory, as Microsoft's do.
+  set(ONNXRUNTIME_KNOWN_SHA256_onnxruntime-linux-x64-1.28.0
+      "604a71d53433a5b5e0351d5f055cd66e16df823516e86bd3220c93d2ed51ded9")
+  set(ONNXRUNTIME_KNOWN_SHA256_onnxruntime-linux-aarch64-1.28.0
+      "42d66c6b5fdb217e56cfb146bf755c4af9e2c960511de8dc21fd016db8c13de1")
+  if("${ONNXRUNTIME_URL}" STREQUAL "")
+    set(ONNXRUNTIME_URL
+        "https://github.com/masicai/onnxruntime-binaries/releases/download/v${ONNXRUNTIME_VERSION}/${ONNXRUNTIME_ARCHIVE_NAME}.tgz"
+    )
+    if("${ONNXRUNTIME_SHA256}" STREQUAL "")
+      set(ONNXRUNTIME_SHA256 "${ONNXRUNTIME_KNOWN_SHA256_${ONNXRUNTIME_ARCHIVE_NAME}}")
+    endif()
   endif()
 
-  # Set paths to the extracted files
-  set(ONNXRUNTIME_EXTRACT_DIR
-      "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime-linux-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}")
+  set(ONNXRUNTIME_DOWNLOAD_DIR "${CMAKE_CURRENT_BINARY_DIR}/onnxruntime")
+  set(ONNXRUNTIME_EXTRACT_DIR "${ONNXRUNTIME_DOWNLOAD_DIR}/${ONNXRUNTIME_ARCHIVE_NAME}")
+
+  # Download, verify and extract the archive, unless an earlier configure already extracted it
+  if(NOT EXISTS "${ONNXRUNTIME_EXTRACT_DIR}/include/onnxruntime_cxx_api.h")
+    message(STATUS "Downloading ONNX Runtime from: ${ONNXRUNTIME_URL}")
+    file(MAKE_DIRECTORY ${ONNXRUNTIME_DOWNLOAD_DIR})
+    set(ONNXRUNTIME_ARCHIVE "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime.tgz")
+    file(
+      DOWNLOAD ${ONNXRUNTIME_URL} ${ONNXRUNTIME_ARCHIVE}
+      STATUS ONNXRUNTIME_DOWNLOAD_STATUS
+      SHOW_PROGRESS)
+    list(GET ONNXRUNTIME_DOWNLOAD_STATUS 0 ONNXRUNTIME_DOWNLOAD_CODE)
+    if(NOT ONNXRUNTIME_DOWNLOAD_CODE EQUAL 0)
+      list(GET ONNXRUNTIME_DOWNLOAD_STATUS 1 ONNXRUNTIME_DOWNLOAD_ERROR)
+      file(REMOVE ${ONNXRUNTIME_ARCHIVE})
+      message(
+        FATAL_ERROR
+          "Failed to download ONNX Runtime ${ONNXRUNTIME_VERSION} from ${ONNXRUNTIME_URL}: "
+          "${ONNXRUNTIME_DOWNLOAD_ERROR}. If that version isn't published there, set ONNXRUNTIME_URL "
+          "to an archive of it (see the flutter_onnxruntime README).")
+    endif()
+
+    file(SHA256 ${ONNXRUNTIME_ARCHIVE} ONNXRUNTIME_DOWNLOADED_SHA256)
+    if("${ONNXRUNTIME_SHA256}" STREQUAL "")
+      message(WARNING "Not verifying the ONNX Runtime download from ${ONNXRUNTIME_URL}, because no SHA-256 is known "
+                      "for it. Set ONNXRUNTIME_SHA256 to ${ONNXRUNTIME_DOWNLOADED_SHA256} to pin this archive.")
+    else()
+      string(TOLOWER "${ONNXRUNTIME_SHA256}" ONNXRUNTIME_EXPECTED_SHA256)
+      if(NOT "${ONNXRUNTIME_DOWNLOADED_SHA256}" STREQUAL "${ONNXRUNTIME_EXPECTED_SHA256}")
+        file(REMOVE ${ONNXRUNTIME_ARCHIVE})
+        message(FATAL_ERROR "The ONNX Runtime download from ${ONNXRUNTIME_URL} has SHA-256 "
+                            "${ONNXRUNTIME_DOWNLOADED_SHA256}, expected ${ONNXRUNTIME_EXPECTED_SHA256}.")
+      endif()
+    endif()
+
+    message(STATUS "Extracting ONNX Runtime...")
+    execute_process(
+      COMMAND ${CMAKE_COMMAND} -E tar xf ${ONNXRUNTIME_ARCHIVE}
+      WORKING_DIRECTORY ${ONNXRUNTIME_DOWNLOAD_DIR}
+      RESULT_VARIABLE ONNXRUNTIME_EXTRACT_RESULT)
+    file(REMOVE ${ONNXRUNTIME_ARCHIVE})
+    if(NOT ONNXRUNTIME_EXTRACT_RESULT EQUAL 0)
+      message(FATAL_ERROR "Failed to extract the ONNX Runtime archive downloaded from ${ONNXRUNTIME_URL}")
+    endif()
+  endif()
 
   # Verify the directory exists
   if(NOT EXISTS ${ONNXRUNTIME_EXTRACT_DIR})
