@@ -108,8 +108,9 @@ static void flutter_onnxruntime_plugin_init(FlutterOnnxruntimePlugin *self) {
 static void flutter_onnxruntime_plugin_dispose(GObject *object) {
   FlutterOnnxruntimePlugin *self = FLUTTER_ONNXRUNTIME_PLUGIN(object);
 
-  // Clean up tensor manager before session manager so output tensors
-  // referencing session allocators are freed while sessions are still alive.
+  // Clean up tensor manager before session manager: SessionManager owns the
+  // Ort::Env, which must outlive every ORT object, including stored tensors.
+  // Null the pointers because GObject may run dispose more than once.
   delete self->tensor_manager;
   self->tensor_manager = nullptr;
   delete self->session_manager;
