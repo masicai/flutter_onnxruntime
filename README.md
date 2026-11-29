@@ -10,15 +10,7 @@
 
 Native Wrapper Flutter Plugin for ONNX Runtime
 
-*Supported ONNX Runtime versions:*
-
-| Platform | ONNX Runtime | Source |
-|----------|:------------:|--------|
-| Android | **1.28.0** | Maven `com.microsoft.onnxruntime:onnxruntime-android` |
-| iOS, macOS | **1.28.0** | Swift Package Manager (recommended), or CocoaPods `onnxruntime-objc` |
-| Linux, Windows | **1.28.3** | Official GitHub release, downloaded at build time|
-| Web | chosen by your app | `onnxruntime-web` script tag in `web/index.html`|
-
+*Current supported ONNX Runtime version:* **1.28.0**
 
 *Note:* For Android build, you need to upgrade your `flutter_onnxruntime` to version `>=1.5.1` to satisfy the [16 KB Google Play compatibility requirement](https://android-developers.googleblog.com/2025/05/prepare-play-apps-for-devices-with-16kb-page-size.html).
 
@@ -160,13 +152,21 @@ If you stay on CocoaPods, see [CocoaPods setup](doc/troubleshooting.md#cocoapods
 
 ### Linux and Windows
 
-The build downloads ONNX Runtime 1.28.3 from the official GitHub release. Those downloads are currently down, so clean builds fail (see the [Microsoft download outage](doc/troubleshooting.md#microsoft-download-outage-november-2026)). To use another version, set `ONNXRUNTIME_VERSION` as a plain variable in your app's `linux/CMakeLists.txt` or `windows/CMakeLists.txt`, anywhere before the `include(flutter/generated_plugins.cmake)` line:
+The build downloads ONNX Runtime 1.28.0 from [masicai/onnxruntime-binaries](https://github.com/masicai/onnxruntime-binaries) and checks its SHA-256. Microsoft's GitHub release downloads have been unavailable since November 2026 (see the [Microsoft download outage](doc/troubleshooting.md#microsoft-download-outage-november-2026)). That repository repackages the same binaries from Microsoft's signed NuGet package, unmodified.
+
+To use another version or download location, set these as plain variables in your app's `linux/CMakeLists.txt` or `windows/CMakeLists.txt`, anywhere before the `include(flutter/generated_plugins.cmake)` line:
 
 ```cmake
 set(ONNXRUNTIME_VERSION "1.22.0")
+set(ONNXRUNTIME_URL "https://example.com/onnxruntime-linux-x64-1.22.0.tgz")
+set(ONNXRUNTIME_SHA256 "<SHA-256 of that archive>")
 ```
 
-Passing `-DONNXRUNTIME_VERSION=1.22.0` to CMake works too. With `set(... CACHE ...)` instead, changing the version later needs `flutter clean`, because CMake never overwrites an existing cache entry.
+- `ONNXRUNTIME_VERSION` alone only works for versions published in masicai/onnxruntime-binaries, which is currently 1.28.0.
+- `ONNXRUNTIME_URL` must point to an archive laid out like Microsoft's release archives: one top-level directory named after the archive, such as `onnxruntime-linux-x64-1.22.0/`, containing `include/` and `lib/`. Microsoft's release archives (`https://github.com/microsoft/onnxruntime/releases/download/v<version>/onnxruntime-<linux|win>-<arch>-<version>.<tgz|zip>`) have this layout.
+- Without `ONNXRUNTIME_SHA256`, the build prints a warning with the archive's SHA-256 and doesn't verify the download.
+
+Passing the variables with `-D` to CMake works too. With `set(... CACHE ...)` instead, changing them later needs `flutter clean`, because CMake never overwrites an existing cache entry.
 
 
 ## 🛠️ Troubleshooting
