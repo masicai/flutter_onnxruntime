@@ -776,35 +776,46 @@ void FlutterOnnxruntimePlugin::HandleRunInference(
 
     // Process outputs
     flutter::EncodableMap outputs_map;
+    std::vector<std::string> published_ids;
+    published_ids.reserve(output_tensors.size());
 
-    // For each output tensor, store it using TensorManager
-    for (size_t i = 0; i < output_tensors.size(); i++) {
-      // Create a tensor ID
-      std::string value_id = impl_->tensorManager_->generateTensorId();
+    try {
+      // For each output tensor, store it using TensorManager
+      for (size_t i = 0; i < output_tensors.size(); i++) {
+        // Create a tensor ID
+        std::string value_id = impl_->tensorManager_->generateTensorId();
 
-      // Store the tensor - this transfers ownership
-      // TensorManager::storeTensor returns void (not bool)
-      impl_->tensorManager_->storeTensor(value_id, std::move(output_tensors[i]));
+        // Store the tensor - this transfers ownership
+        // TensorManager::storeTensor returns void (not bool)
+        impl_->tensorManager_->storeTensor(value_id, std::move(output_tensors[i]));
+        published_ids.push_back(value_id);
 
-      // Get the tensor type and shape
-      std::string tensor_type = impl_->tensorManager_->getTensorType(value_id);
-      std::vector<int64_t> shape = impl_->tensorManager_->getTensorShape(value_id);
+        // Get the tensor type and shape
+        std::string tensor_type = impl_->tensorManager_->getTensorType(value_id);
+        std::vector<int64_t> shape = impl_->tensorManager_->getTensorShape(value_id);
 
-      // Add the value ID to the outputs map
-      flutter::EncodableList shape_list;
-      for (const auto &dim : shape) {
-        shape_list.push_back(static_cast<int64_t>(dim));
+        // Add the value ID to the outputs map
+        flutter::EncodableList shape_list;
+        for (const auto &dim : shape) {
+          shape_list.push_back(static_cast<int64_t>(dim));
+        }
+
+        // Create output info (value_id, type, shape)
+        flutter::EncodableList output_info;
+        output_info.push_back(flutter::EncodableValue(value_id));
+        output_info.push_back(flutter::EncodableValue(tensor_type));
+        output_info.push_back(flutter::EncodableValue(shape_list));
+
+        if (i < output_names.size()) {
+          outputs_map[flutter::EncodableValue(output_names[i])] = flutter::EncodableValue(output_info);
+        }
       }
-
-      // Create output info (value_id, type, shape)
-      flutter::EncodableList output_info;
-      output_info.push_back(flutter::EncodableValue(value_id));
-      output_info.push_back(flutter::EncodableValue(tensor_type));
-      output_info.push_back(flutter::EncodableValue(shape_list));
-
-      if (i < output_names.size()) {
-        outputs_map[flutter::EncodableValue(output_names[i])] = flutter::EncodableValue(output_info);
+    } catch (...) {
+      // Dart never learns the IDs of outputs stored before the failure, so release them here
+      for (const auto &id : published_ids) {
+        impl_->tensorManager_->releaseTensor(id);
       }
+      throw;
     }
 
     result->Success(flutter::EncodableValue(outputs_map));
