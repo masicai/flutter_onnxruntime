@@ -138,6 +138,7 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
         private const val FLOAT32_CHUNK_THRESHOLD_ELEMENTS = 4096
         private const val FLOAT32_CHUNK_ELEMENTS = 1024 * 1024
         private const val FLOAT32_CHUNK_CHANNEL = "flutter_onnxruntime/float32_chunk"
+        private const val CREATE_FLOAT32_CHANNEL = "flutter_onnxruntime/create_float32"
     }
 
     /** The MethodChannel that will the communication between Flutter and native Android
@@ -193,7 +194,62 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
             )
         channel.setMethodCallHandler(this)
         messenger.setMessageHandler(FLOAT32_CHUNK_CHANNEL, ::handleFloat32ChunkBinary, taskQueue)
+        messenger.setMessageHandler(CREATE_FLOAT32_CHANNEL, ::handleCreateFloat32Binary, taskQueue)
         ortEnvironment = OrtEnvironment.getEnvironment()
+    }
+
+    private fun handleCreateFloat32Binary(
+        message: ByteBuffer?,
+        reply: BinaryMessenger.BinaryReply,
+    ) {
+        synchronized(lock) {
+            if (message == null || message.remaining() < 4) {
+                reply.reply(null)
+                return
+            }
+            try {
+                val request = message.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                val rank = request.int
+                if (rank < 0 || rank > 32 || request.remaining() < rank * 8) {
+                    reply.reply(null)
+                    return
+                }
+                val shape = LongArray(rank) { request.long }
+                var elements = 1L
+                for (dim in shape) {
+                    if (dim < 0L) {
+                        reply.reply(null)
+                        return
+                    }
+                    elements *= dim
+                }
+                val byteCount = elements * 4L
+                if (byteCount > Int.MAX_VALUE || request.remaining().toLong() != byteCount) {
+                    reply.reply(null)
+                    return
+                }
+                val copy = ByteBuffer.allocateDirect(byteCount.toInt()).order(ByteOrder.nativeOrder())
+                if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) {
+                    copy.put(request)
+                } else {
+                    val outFloats = copy.asFloatBuffer()
+                    val count = elements.toInt()
+                    for (i in 0 until count) {
+                        outFloats.put(request.float)
+                    }
+                }
+                copy.position(0)
+                val tensor = OnnxTensor.createTensor(ortEnvironment, copy.asFloatBuffer(), shape)
+                val valueId = UUID.randomUUID().toString()
+                ortValues[valueId] = tensor
+                val idBytes = valueId.toByteArray(Charsets.UTF_8)
+                val response = ByteBuffer.allocateDirect(idBytes.size)
+                response.put(idBytes)
+                reply.reply(response)
+            } catch (_: Exception) {
+                reply.reply(null)
+            }
+        }
     }
 
     private fun handleFloat32ChunkBinary(
@@ -1303,6 +1359,7 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
         // Stop accepting new calls before acquiring the lock
         channel.setMethodCallHandler(null)
         binaryMessenger?.setMessageHandler(FLOAT32_CHUNK_CHANNEL, null)
+        binaryMessenger?.setMessageHandler(CREATE_FLOAT32_CHANNEL, null)
         binaryMessenger = null
 
         // Wait for any in-flight handler call to finish, then clean up

@@ -101,14 +101,54 @@ class MethodChannelFlutterOnnxruntime extends FlutterOnnxruntimePlatform {
 
   // OrtValue operations
 
+  static const _createFloat32BinaryChannel = 'flutter_onnxruntime/create_float32';
+  static const _createFloat32BinaryThreshold = 4096;
+
   @override
   Future<Map<String, dynamic>> createOrtValue(String sourceType, dynamic data, List<int> shape) async {
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        sourceType == 'float32' &&
+        data is Float32List &&
+        data.length > _createFloat32BinaryThreshold) {
+      final binaryResult = await _tryCreateFloat32Binary(data, shape);
+      if (binaryResult != null) return binaryResult;
+    }
     final result = await methodChannel.invokeMethod<Map<Object?, Object?>>('createOrtValue', {
       'sourceType': sourceType,
       'data': data,
       'shape': shape,
     });
     return _convertMapToStringDynamic(result ?? {});
+  }
+
+  Future<Map<String, dynamic>?> _tryCreateFloat32Binary(Float32List data, List<int> shape) async {
+    final headerBytes = 4 + shape.length * 8;
+    final request = Uint8List(headerBytes + data.lengthInBytes);
+    final header = ByteData.sublistView(request, 0, headerBytes);
+    header.setInt32(0, shape.length, Endian.little);
+    for (var i = 0; i < shape.length; i++) {
+      header.setInt64(4 + i * 8, shape[i], Endian.little);
+    }
+    if (Endian.host == Endian.little) {
+      request.setRange(
+        headerBytes,
+        request.length,
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
+    } else {
+      final payload = ByteData.sublistView(request, headerBytes);
+      for (var i = 0; i < data.length; i++) {
+        payload.setFloat32(i * 4, data[i], Endian.little);
+      }
+    }
+    final raw = await methodChannel.binaryMessenger.send(
+      _createFloat32BinaryChannel,
+      ByteData.sublistView(request),
+    );
+    if (raw == null || raw.lengthInBytes == 0) return null;
+    final valueId = utf8.decode(raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes));
+    return <String, dynamic>{'valueId': valueId, 'dataType': 'float32', 'shape': shape};
   }
 
   @override

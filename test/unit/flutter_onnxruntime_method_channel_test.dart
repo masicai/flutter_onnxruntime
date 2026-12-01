@@ -5,8 +5,8 @@
 // LICENSE file in the root directory of this source tree.
 
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -94,6 +94,8 @@ void main() {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, null);
     messenger.setMockMessageHandler('flutter_onnxruntime/float32_chunk', null);
+    messenger.setMockMessageHandler('flutter_onnxruntime/create_float32', null);
+    debugDefaultTargetPlatformOverride = null;
   });
 
   group('Method channel tests', () {
@@ -366,6 +368,47 @@ void main() {
       });
       await expectLater(platform.getOrtValueData('tensor_42'), throwsStateError);
       expect(discarded, ['tensor_42']);
+    });
+
+    test('createOrtValue sends large float32 inputs via direct binary channel on Android with fallback', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final input = Float32List.fromList(List<double>.generate(5000, (i) => (i - 2500) * 0.25));
+      var binaryCalls = 0;
+      var methodCalls = 0;
+
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == 'createOrtValue') {
+          methodCalls++;
+          return <String, Object?>{'valueId': 'fallback_id', 'dataType': 'float32', 'shape': <int>[2, 2500]};
+        }
+        return null;
+      });
+
+      messenger.setMockMessageHandler('flutter_onnxruntime/create_float32', (ByteData? message) async {
+        binaryCalls++;
+        expect(message!.getInt32(0, Endian.little), 2);
+        expect(message.getInt64(4, Endian.little), 2);
+        expect(message.getInt64(12, Endian.little), 2500);
+        const headerBytes = 4 + 2 * 8;
+        expect(message.lengthInBytes, headerBytes + input.lengthInBytes);
+        final decoded = Float32List(input.length);
+        for (var i = 0; i < input.length; i++) {
+          decoded[i] = message.getFloat32(headerBytes + i * 4, Endian.little);
+        }
+        expect(decoded, input);
+        return ByteData.sublistView(Uint8List.fromList(utf8.encode('binary_id')));
+      });
+
+      final viaBinary = await platform.createOrtValue('float32', input, const [2, 2500]);
+      expect(viaBinary['valueId'], 'binary_id');
+      expect(binaryCalls, 1);
+      expect(methodCalls, 0);
+
+      messenger.setMockMessageHandler('flutter_onnxruntime/create_float32', null);
+      final viaFallback = await platform.createOrtValue('float32', input, const [2, 2500]);
+      expect(viaFallback['valueId'], 'fallback_id');
+      expect(methodCalls, 1);
     });
   });
 }
