@@ -200,8 +200,9 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         val ortSessionOptions = OrtSession.SessionOptions()
 
                         // Configure session options based on the provided map
-                        if (sessionOptions.containsKey("intraOpNumThreads")) {
-                            ortSessionOptions.setIntraOpNumThreads((sessionOptions["intraOpNumThreads"] as Number).toInt())
+                        val intraOpNumThreads = (sessionOptions["intraOpNumThreads"] as? Number)?.toInt()
+                        if (intraOpNumThreads != null) {
+                            ortSessionOptions.setIntraOpNumThreads(intraOpNumThreads)
                         }
 
                         if (sessionOptions.containsKey("interOpNumThreads")) {
@@ -289,8 +290,7 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                         ortSessionOptions.addTensorrt(OrtTensorRTProviderOptions(deviceId))
                                     }
                                     "XNNPACK" -> {
-                                        // use an empty map as the parameter
-                                        ortSessionOptions.addXnnpack(mapOf())
+                                        ortSessionOptions.addXnnpack(xnnpackProviderOptions(intraOpNumThreads))
                                     }
                                     else -> {
                                         result.error("INVALID_PROVIDER", "Provider $provider is not supported", null)
@@ -1221,5 +1221,14 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                 // Ignore exceptions during cleanup
             }
         }
+    }
+
+    companion object {
+        internal fun xnnpackProviderOptions(intraOpNumThreads: Int?): Map<String, String> =
+            if (intraOpNumThreads != null && intraOpNumThreads > 0) {
+                mapOf("intra_op_num_threads" to intraOpNumThreads.toString())
+            } else {
+                emptyMap()
+            }
     }
 }
