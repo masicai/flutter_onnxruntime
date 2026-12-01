@@ -4,6 +4,9 @@
 // This source code is licensed under the license found in the
 // LICENSE file in the root directory of this source tree.
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,7 +91,9 @@ void main() {
   });
 
   tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, null);
+    messenger.setMockMessageHandler('flutter_onnxruntime/float32_chunk', null);
   });
 
   group('Method channel tests', () {
@@ -293,6 +298,74 @@ void main() {
       expect(providers, isA<List<String>>());
       expect(providers.length, 3);
       expect(providers, containsAll(['CPU', 'CUDA', 'CoreML']));
+    });
+
+    test('getOrtValueData reads chunked float32 via direct binary channel with MethodChannel fallback', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final expected = Float32List.fromList([1.5, -2.25, 3.75, 4.0, 5.5]);
+      final binaryOffsets = <int>[];
+      final methodOffsets = <int>[];
+      final discarded = <String>[];
+
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        switch (call.method) {
+          case 'getOrtValueData':
+            return <String, Object?>{'shape': <int>[expected.length], 'float32Length': expected.length};
+          case 'readFloat32Chunk':
+            final args = call.arguments as Map<Object?, Object?>;
+            final offset = args['offset'] as int;
+            methodOffsets.add(offset);
+            final end = (offset + 2).clamp(0, expected.length);
+            return Float32List.sublistView(expected, offset, end);
+          case 'discardFloat32Read':
+            final args = call.arguments as Map<Object?, Object?>;
+            discarded.add(args['valueId'] as String);
+            return null;
+          default:
+            return null;
+        }
+      });
+
+      messenger.setMockMessageHandler('flutter_onnxruntime/float32_chunk', (ByteData? message) async {
+        final offset = message!.getInt32(0, Endian.little);
+        final id = utf8.decode(message.buffer.asUint8List(message.offsetInBytes + 4, message.lengthInBytes - 4));
+        expect(id, 'tensor_42');
+        binaryOffsets.add(offset);
+        final end = (offset + 2).clamp(0, expected.length);
+        final slice = Float32List.sublistView(expected, offset, end);
+        final out = ByteData(slice.length * 4);
+        for (var i = 0; i < slice.length; i++) {
+          out.setFloat32(i * 4, slice[i], Endian.little);
+        }
+        return out;
+      });
+
+      final viaBinary = await platform.getOrtValueData('tensor_42');
+      expect(viaBinary['data'], expected);
+      expect(viaBinary['shape'], [expected.length]);
+      expect(viaBinary.containsKey('float32Length'), isFalse);
+      expect(binaryOffsets, [0, 2, 4]);
+      expect(methodOffsets, isEmpty);
+
+      // Without the binary handler, falls back cleanly to MethodChannel chunks.
+      messenger.setMockMessageHandler('flutter_onnxruntime/float32_chunk', null);
+      final viaFallback = await platform.getOrtValueData('tensor_42');
+      expect(viaFallback['data'], expected);
+      expect(methodOffsets, [0, 2, 4]);
+
+      // Mid-stream read error triggers discardFloat32Read cleanup.
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == 'getOrtValueData') {
+          return <String, Object?>{'shape': <int>[expected.length], 'float32Length': expected.length};
+        }
+        if (call.method == 'discardFloat32Read') {
+          final args = call.arguments as Map<Object?, Object?>;
+          discarded.add(args['valueId'] as String);
+        }
+        return null;
+      });
+      await expectLater(platform.getOrtValueData('tensor_42'), throwsStateError);
+      expect(discarded, ['tensor_42']);
     });
   });
 }

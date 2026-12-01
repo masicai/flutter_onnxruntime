@@ -17,12 +17,14 @@ import ai.onnxruntime.providers.OrtTensorRTProviderOptions
 import android.util.Log
 import androidx.annotation.NonNull
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
@@ -130,17 +132,30 @@ class Float16Utils {
 
 /** FlutterOnnxruntimePlugin */
 class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
+    private companion object {
+        // Above ART's 12 KB Large Object Space threshold; stream larger float32
+        // outputs in bounded direct-ByteBuffer chunks to avoid LOS GC churn.
+        private const val FLOAT32_CHUNK_THRESHOLD_ELEMENTS = 4096
+        private const val FLOAT32_CHUNK_ELEMENTS = 1024 * 1024
+        private const val FLOAT32_CHUNK_CHANNEL = "flutter_onnxruntime/float32_chunk"
+    }
+
     /** The MethodChannel that will the communication between Flutter and native Android
 
      This local reference serves to register the plugin with the Flutter Engine and unregister it
      when the Flutter Engine is detached from the Activity
      */
     private lateinit var channel: MethodChannel
+    private var binaryMessenger: BinaryMessenger? = null
     private lateinit var ortEnvironment: OrtEnvironment
     private val sessions = ConcurrentHashMap<String, OrtSession>()
 
     // Store OrtValues (tensors) by ID
     private val ortValues = ConcurrentHashMap<String, OnnxValue>()
+    private val float32Reads = mutableMapOf<String, FloatBuffer>()
+    private val float32ByteReads = mutableMapOf<String, ByteBuffer>()
+    private var float32DirectBuffer: ByteBuffer? = null
+    private var float32ScratchChunk: FloatArray? = null
 
     // Lock to serialize method handler and cleanup to prevent use-after-close races
     private val lock = Any()
@@ -166,16 +181,70 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
     override fun onAttachedToEngine(
         @NonNull flutterPluginBinding: FlutterPlugin.FlutterPluginBinding,
     ) {
-        val taskQueue = flutterPluginBinding.binaryMessenger.makeBackgroundTaskQueue()
+        val messenger = flutterPluginBinding.binaryMessenger
+        binaryMessenger = messenger
+        val taskQueue = messenger.makeBackgroundTaskQueue()
         channel =
             MethodChannel(
-                flutterPluginBinding.binaryMessenger,
+                messenger,
                 "flutter_onnxruntime",
                 io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
                 taskQueue,
             )
         channel.setMethodCallHandler(this)
+        messenger.setMessageHandler(FLOAT32_CHUNK_CHANNEL, ::handleFloat32ChunkBinary, taskQueue)
         ortEnvironment = OrtEnvironment.getEnvironment()
+    }
+
+    private fun handleFloat32ChunkBinary(
+        message: ByteBuffer?,
+        reply: BinaryMessenger.BinaryReply,
+    ) {
+        synchronized(lock) {
+            if (message == null || message.remaining() <= 4) {
+                reply.reply(null)
+                return
+            }
+            var valueId: String? = null
+            try {
+                val request = message.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                val offset = request.int
+                val idBytes = ByteArray(request.remaining())
+                request.get(idBytes)
+                val id = String(idBytes, Charsets.UTF_8)
+                valueId = id
+                val tensor = ortValues[id] as? OnnxTensor
+                if (tensor == null || tensor.info.type != OnnxJavaType.FLOAT) {
+                    reply.reply(null)
+                    return
+                }
+                val source = float32ByteReads.getOrPut(id) { tensor.byteBuffer }
+                val totalElements = source.limit() / 4
+                if (offset < 0 || offset >= totalElements) {
+                    float32ByteReads.remove(id)
+                    reply.reply(null)
+                    return
+                }
+                val count = minOf(FLOAT32_CHUNK_ELEMENTS, totalElements - offset)
+                val byteCount = count * 4
+                val target =
+                    float32DirectBuffer
+                        ?: ByteBuffer.allocateDirect(FLOAT32_CHUNK_ELEMENTS * 4)
+                            .order(ByteOrder.nativeOrder())
+                            .also { float32DirectBuffer = it }
+                val slice = source.duplicate()
+                slice.position(offset * 4)
+                slice.limit(offset * 4 + byteCount)
+                target.clear()
+                target.put(slice)
+                if (offset + count >= totalElements) float32ByteReads.remove(id)
+                // DartMessenger copies direct ByteBuffers synchronously via JNI.
+                reply.reply(target)
+            } catch (_: Exception) {
+                if (valueId != null) float32ByteReads.remove(valueId)
+                reply.reply(null)
+            }
+        }
     }
 
     override fun onMethodCall(
@@ -1089,6 +1158,14 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         val shape = tensor.info.shape
                         val flatSize = shape.fold(1L) { acc, dim -> acc * dim }.toInt()
 
+                        if (tensor.info.type == OnnxJavaType.FLOAT &&
+                            flatSize > FLOAT32_CHUNK_THRESHOLD_ELEMENTS &&
+                            call.argument<Boolean>("chunkedFloat32") == true
+                        ) {
+                            result.success(mapOf("shape" to shape.toList(), "float32Length" to flatSize))
+                            return
+                        }
+
                         // Return data in its native type without conversion
                         val data =
                             when (ortTypeToString(tensor.info.type)) {
@@ -1156,6 +1233,38 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("DATA_EXTRACTION_ERROR", e.message, e.stackTraceToString())
                     }
                 }
+                "readFloat32Chunk" -> {
+                    val valueId = call.argument<String>("valueId")
+                    try {
+                        val offset = checkNotNull(call.argument<Int>("offset"))
+                        val tensor = ortValues[checkNotNull(valueId)] as? OnnxTensor
+                        check(tensor != null && tensor.info.type == OnnxJavaType.FLOAT) { "Missing float32 tensor" }
+                        val length = tensor.info.numElements
+                        require(offset >= 0 && offset < length) { "Invalid float32 tensor offset" }
+                        val source = float32Reads.getOrPut(valueId) { tensor.floatBuffer }
+                        val count = minOf(FLOAT32_CHUNK_ELEMENTS, source.limit() - offset)
+                        val chunk =
+                            if (count == FLOAT32_CHUNK_ELEMENTS) {
+                                float32ScratchChunk ?: FloatArray(FLOAT32_CHUNK_ELEMENTS).also { float32ScratchChunk = it }
+                            } else {
+                                FloatArray(count)
+                            }
+                        source.position(offset)
+                        source.get(chunk, 0, count)
+                        if (!source.hasRemaining()) float32Reads.remove(valueId)
+                        result.success(chunk)
+                    } catch (e: Exception) {
+                        if (valueId != null) float32Reads.remove(valueId)
+                        result.error("DATA_EXTRACTION_ERROR", e.message, e.stackTraceToString())
+                    }
+                }
+                "discardFloat32Read" -> {
+                    call.argument<String>("valueId")?.let {
+                        float32Reads.remove(it)
+                        float32ByteReads.remove(it)
+                    }
+                    result.success(null)
+                }
                 "releaseOrtValue" -> {
                     try {
                         val valueId = call.argument<String>("valueId")
@@ -1165,6 +1274,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                             return
                         }
 
+                        float32Reads.remove(valueId)
+                        float32ByteReads.remove(valueId)
                         val tensor = ortValues.remove(valueId)
                         if (tensor != null) {
                             try {
@@ -1191,9 +1302,15 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
     ) {
         // Stop accepting new calls before acquiring the lock
         channel.setMethodCallHandler(null)
+        binaryMessenger?.setMessageHandler(FLOAT32_CHUNK_CHANNEL, null)
+        binaryMessenger = null
 
         // Wait for any in-flight handler call to finish, then clean up
         synchronized(lock) {
+            float32Reads.clear()
+            float32ByteReads.clear()
+            float32DirectBuffer = null
+            float32ScratchChunk = null
             // Close all OrtValues
             for (value in ortValues.values) {
                 try {

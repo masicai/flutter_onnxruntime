@@ -4,6 +4,8 @@
 // This source code is licensed under the license found in the
 // LICENSE file in the root directory of this source tree.
 
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
@@ -118,10 +120,71 @@ class MethodChannelFlutterOnnxruntime extends FlutterOnnxruntimePlatform {
     return _convertMapToStringDynamic(result ?? {});
   }
 
+  static const _float32ChunkBinaryChannel = 'flutter_onnxruntime/float32_chunk';
+
   @override
   Future<Map<String, dynamic>> getOrtValueData(String valueId) async {
-    final result = await methodChannel.invokeMethod<Map<Object?, Object?>>('getOrtValueData', {'valueId': valueId});
-    return _convertMapToStringDynamic(result ?? {});
+    final result = await methodChannel.invokeMethod<Map<Object?, Object?>>('getOrtValueData', {
+      'valueId': valueId,
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) 'chunkedFloat32': true,
+    });
+    final data = _convertMapToStringDynamic(result ?? {});
+    if (data.remove('float32Length') case final int length) {
+      data['data'] = await _readFloat32Chunks(valueId, length);
+    }
+    return data;
+  }
+
+  Future<Float32List> _readFloat32Chunks(String valueId, int length) async {
+    final values = Float32List(length);
+    final idBytes = utf8.encode(valueId);
+    final request = Uint8List(4 + idBytes.length)..setRange(4, 4 + idBytes.length, idBytes);
+    final requestData = ByteData.sublistView(request);
+    var useBinary = true;
+    try {
+      var offset = 0;
+      while (offset < length) {
+        Float32List? chunk;
+        if (useBinary) {
+          requestData.setInt32(0, offset, Endian.little);
+          final raw = await methodChannel.binaryMessenger.send(_float32ChunkBinaryChannel, requestData);
+          if (raw != null && raw.lengthInBytes > 0 && raw.lengthInBytes % 4 == 0) {
+            chunk = _decodeFloat32Chunk(raw);
+          } else {
+            useBinary = false;
+          }
+        }
+        chunk ??= await methodChannel.invokeMethod<Float32List>('readFloat32Chunk', {
+          'valueId': valueId,
+          'offset': offset,
+        });
+        if (chunk == null || chunk.isEmpty || chunk.length > length - offset) {
+          throw StateError('Invalid ONNX float32 chunk at element $offset');
+        }
+        values.setRange(offset, offset + chunk.length, chunk);
+        offset += chunk.length;
+      }
+      return values;
+    } catch (_) {
+      try {
+        await methodChannel.invokeMethod<void>('discardFloat32Read', {'valueId': valueId});
+      } catch (_) {
+        // Keep the original read failure if the native channel is gone.
+      }
+      rethrow;
+    }
+  }
+
+  static Float32List _decodeFloat32Chunk(ByteData raw) {
+    final count = raw.lengthInBytes ~/ 4;
+    if (Endian.host == Endian.little && raw.offsetInBytes % 4 == 0) {
+      return Float32List.view(raw.buffer, raw.offsetInBytes, count);
+    }
+    final copy = Float32List(count);
+    for (var i = 0; i < count; i++) {
+      copy[i] = raw.getFloat32(i * 4, Endian.little);
+    }
+    return copy;
   }
 
   @override
