@@ -528,6 +528,8 @@ void main() {
         interOpNumThreads: 4,
         providers: [OrtProvider.CUDA, OrtProvider.CPU],
         useArena: true,
+        useMemoryPattern: false,
+        graphOptimizationLevel: OrtGraphOptimizationLevel.basic,
         deviceId: 0,
       );
 
@@ -537,6 +539,8 @@ void main() {
       expect(map['interOpNumThreads'], 4);
       expect(map['providers'], ['CUDA', 'CPU']);
       expect(map['useArena'], true);
+      expect(map['useMemoryPattern'], false);
+      expect(map['graphOptimizationLevel'], 'basic');
       expect(map['deviceId'], 0);
     });
 
@@ -549,7 +553,16 @@ void main() {
       expect(map['providers'], ['CUDA']);
       expect(map.containsKey('interOpNumThreads'), false);
       expect(map.containsKey('useArena'), false);
+      expect(map.containsKey('useMemoryPattern'), false);
+      expect(map.containsKey('graphOptimizationLevel'), false);
       expect(map.containsKey('deviceId'), false);
+    });
+
+    test('serializes every OrtGraphOptimizationLevel value', () {
+      for (final level in OrtGraphOptimizationLevel.values) {
+        final map = OrtSessionOptions(graphOptimizationLevel: level).toMap();
+        expect(map['graphOptimizationLevel'], level.name);
+      }
     });
 
     test('empty providers list is not included in map', () {
