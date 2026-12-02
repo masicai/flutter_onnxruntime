@@ -4,6 +4,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.mockito.Mockito
 import kotlin.test.Test
+import kotlin.test.assertEquals
 
 /*
  * This demonstrates a simple unit test of the Kotlin portion of this plugin's implementation.
@@ -23,5 +24,16 @@ internal class FlutterOnnxruntimePluginTest {
         plugin.onMethodCall(call, mockResult)
 
         Mockito.verify(mockResult).success("Android " + android.os.Build.VERSION.RELEASE)
+    }
+
+    @Test
+    fun xnnpackProviderOptions_forwardsPositiveIntraOpNumThreads() {
+        assertEquals(emptyMap(), FlutterOnnxruntimePlugin.xnnpackProviderOptions(null))
+        assertEquals(emptyMap(), FlutterOnnxruntimePlugin.xnnpackProviderOptions(0))
+        assertEquals(emptyMap(), FlutterOnnxruntimePlugin.xnnpackProviderOptions(-2))
+        assertEquals(
+            mapOf("intra_op_num_threads" to "4"),
+            FlutterOnnxruntimePlugin.xnnpackProviderOptions(4),
+        )
     }
 }

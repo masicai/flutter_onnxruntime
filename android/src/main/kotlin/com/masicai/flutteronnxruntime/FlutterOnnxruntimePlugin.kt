@@ -199,9 +199,25 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
 
                         val ortSessionOptions = OrtSession.SessionOptions()
 
+                        // get list of providers, default is empty list
+                        var providers = emptyList<String>()
+                        if (sessionOptions.containsKey("providers")) {
+                            providers = sessionOptions["providers"] as List<String>
+                        }
+                        // if providers is empty, add CPU provider
+                        if (providers.isEmpty()) {
+                            providers = listOf("CPU")
+                        }
+
                         // Configure session options based on the provided map
-                        if (sessionOptions.containsKey("intraOpNumThreads")) {
-                            ortSessionOptions.setIntraOpNumThreads((sessionOptions["intraOpNumThreads"] as Number).toInt())
+                        val intraOpNumThreads = (sessionOptions["intraOpNumThreads"] as? Number)?.toInt()
+                        if (intraOpNumThreads != null) {
+                            // XNNPACK manages its own intra-op pthreadpool; keep ORT's CPU
+                            // intra-op pool single-threaded when XNNPACK is active so the two
+                            // pools do not oversubscribe cores or thrash futexes.
+                            val ortIntraOpThreads =
+                                if (providers.contains("XNNPACK") && intraOpNumThreads > 1) 1 else intraOpNumThreads
+                            ortSessionOptions.setIntraOpNumThreads(ortIntraOpThreads)
                         }
 
                         if (sessionOptions.containsKey("interOpNumThreads")) {
@@ -221,16 +237,6 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                 )
                                 return
                             }
-                        }
-
-                        // get list of providers, default is empty list
-                        var providers = emptyList<String>()
-                        if (sessionOptions.containsKey("providers")) {
-                            providers = sessionOptions["providers"] as List<String>
-                        }
-                        // if providers is empty, add CPU provider
-                        if (providers.isEmpty()) {
-                            providers = listOf("CPU")
                         }
                         var useArena = true
                         if (sessionOptions.containsKey("useArena")) {
@@ -289,8 +295,7 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                         ortSessionOptions.addTensorrt(OrtTensorRTProviderOptions(deviceId))
                                     }
                                     "XNNPACK" -> {
-                                        // use an empty map as the parameter
-                                        ortSessionOptions.addXnnpack(mapOf())
+                                        ortSessionOptions.addXnnpack(xnnpackProviderOptions(intraOpNumThreads))
                                     }
                                     else -> {
                                         result.error("INVALID_PROVIDER", "Provider $provider is not supported", null)
@@ -1221,5 +1226,14 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                 // Ignore exceptions during cleanup
             }
         }
+    }
+
+    companion object {
+        internal fun xnnpackProviderOptions(intraOpNumThreads: Int?): Map<String, String> =
+            if (intraOpNumThreads != null && intraOpNumThreads > 0) {
+                mapOf("intra_op_num_threads" to intraOpNumThreads.toString())
+            } else {
+                emptyMap()
+            }
     }
 }
