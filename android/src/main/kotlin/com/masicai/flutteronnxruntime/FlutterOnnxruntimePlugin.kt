@@ -199,10 +199,25 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
 
                         val ortSessionOptions = OrtSession.SessionOptions()
 
+                        // get list of providers, default is empty list
+                        var providers = emptyList<String>()
+                        if (sessionOptions.containsKey("providers")) {
+                            providers = sessionOptions["providers"] as List<String>
+                        }
+                        // if providers is empty, add CPU provider
+                        if (providers.isEmpty()) {
+                            providers = listOf("CPU")
+                        }
+
                         // Configure session options based on the provided map
                         val intraOpNumThreads = (sessionOptions["intraOpNumThreads"] as? Number)?.toInt()
                         if (intraOpNumThreads != null) {
-                            ortSessionOptions.setIntraOpNumThreads(intraOpNumThreads)
+                            // XNNPACK manages its own intra-op pthreadpool; keep ORT's CPU
+                            // intra-op pool single-threaded when XNNPACK is active so the two
+                            // pools do not oversubscribe cores or thrash futexes.
+                            val ortIntraOpThreads =
+                                if (providers.contains("XNNPACK") && intraOpNumThreads > 1) 1 else intraOpNumThreads
+                            ortSessionOptions.setIntraOpNumThreads(ortIntraOpThreads)
                         }
 
                         if (sessionOptions.containsKey("interOpNumThreads")) {
@@ -222,16 +237,6 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                 )
                                 return
                             }
-                        }
-
-                        // get list of providers, default is empty list
-                        var providers = emptyList<String>()
-                        if (sessionOptions.containsKey("providers")) {
-                            providers = sessionOptions["providers"] as List<String>
-                        }
-                        // if providers is empty, add CPU provider
-                        if (providers.isEmpty()) {
-                            providers = listOf("CPU")
                         }
                         var useArena = true
                         if (sessionOptions.containsKey("useArena")) {
