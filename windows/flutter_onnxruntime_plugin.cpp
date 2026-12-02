@@ -560,6 +560,33 @@ void FlutterOnnxruntimePlugin::HandleCreateSession(
         session_options.DisableCpuMemArena();
       }
 
+      // Memory pattern optimization is on by default in ONNX Runtime
+      auto use_mem_pattern_it = options_map.find(flutter::EncodableValue("useMemoryPattern"));
+      if (use_mem_pattern_it != options_map.end() && std::holds_alternative<bool>(use_mem_pattern_it->second)) {
+        if (std::get<bool>(use_mem_pattern_it->second)) {
+          session_options.EnableMemPattern();
+        } else {
+          session_options.DisableMemPattern();
+        }
+      }
+
+      auto graph_opt_it = options_map.find(flutter::EncodableValue("graphOptimizationLevel"));
+      if (graph_opt_it != options_map.end() && std::holds_alternative<std::string>(graph_opt_it->second)) {
+        const auto &level = std::get<std::string>(graph_opt_it->second);
+        if (level == "disabled") {
+          session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_DISABLE_ALL);
+        } else if (level == "basic") {
+          session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+        } else if (level == "extended") {
+          session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+        } else if (level == "all") {
+          session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        } else {
+          result->Error("SESSION_OPTIONS_ERROR", "Unknown graphOptimizationLevel: " + level, nullptr);
+          return;
+        }
+      }
+
       // Get the device ID, if not provided, set to 0
       int device_id = 0;
       auto device_id_it = options_map.find(flutter::EncodableValue("deviceId"));

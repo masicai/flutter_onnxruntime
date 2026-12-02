@@ -162,11 +162,15 @@ class FlutterOnnxruntimeWebPlugin extends FlutterOnnxruntimePlatform {
 
       // Handle graph optimization level
       if (options.containsKey('graphOptimizationLevel')) {
-        jsOptions.setProperty('graphOptimizationLevel'.toJS, options['graphOptimizationLevel']);
+        jsOptions.setProperty('graphOptimizationLevel'.toJS, (options['graphOptimizationLevel'] as String).toJS);
       }
 
       if (options.containsKey('useArena')) {
         jsOptions.setProperty('enableCpuMemArena'.toJS, (options['useArena'] as bool).toJS);
+      }
+
+      if (options.containsKey('useMemoryPattern')) {
+        jsOptions.setProperty('enableMemPattern'.toJS, (options['useMemoryPattern'] as bool).toJS);
       }
 
       // Session config entries go through `extra`, which onnxruntime-web passes key by key to AddSessionConfigEntry

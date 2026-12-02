@@ -160,6 +160,31 @@ public class FlutterOnnxruntimePlugin: NSObject, FlutterPlugin {
           }
         }
 
+        if let graphOptLevel = options["graphOptimizationLevel"] as? String {
+          let level: ORTGraphOptimizationLevel
+          switch graphOptLevel {
+          case "disabled":
+            level = .none
+          case "basic":
+            level = .basic
+          case "extended":
+            level = .extended
+          case "all":
+            level = .all
+          default:
+            result(FlutterError(code: "SESSION_OPTIONS_ERROR",
+              message: "Unknown graphOptimizationLevel: \(graphOptLevel)", details: nil))
+            return
+          }
+          do {
+            try sessionOptions.setGraphOptimizationLevel(level)
+          } catch {
+            result(FlutterError(code: "SESSION_OPTIONS_ERROR",
+              message: "Failed to set graph optimization level: \(error.localizedDescription)", details: nil))
+            return
+          }
+        }
+
         // Note: 14/04/25 interOpNumThreads is not supported in onnxruntime-objc
         // if let interOpNumThreads = options["interOpNumThreads"] as? Int {
         //   try sessionOptions.setInterOpNumThreads(Int32(interOpNumThreads))

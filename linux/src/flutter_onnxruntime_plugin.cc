@@ -341,6 +341,34 @@ static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue 
       session_options.DisableCpuMemArena();
     }
 
+    // Memory pattern optimization is on by default in ONNX Runtime
+    auto use_mem_pattern_val = options_map.find("useMemoryPattern");
+    if (use_mem_pattern_val != options_map.end() &&
+        fl_value_get_type(use_mem_pattern_val->second) == FL_VALUE_TYPE_BOOL) {
+      if (fl_value_get_bool(use_mem_pattern_val->second)) {
+        session_options.EnableMemPattern();
+      } else {
+        session_options.DisableMemPattern();
+      }
+    }
+
+    auto graph_opt_val = options_map.find("graphOptimizationLevel");
+    if (graph_opt_val != options_map.end() && fl_value_get_type(graph_opt_val->second) == FL_VALUE_TYPE_STRING) {
+      std::string level = fl_value_get_string(graph_opt_val->second);
+      if (level == "disabled") {
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_DISABLE_ALL);
+      } else if (level == "basic") {
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+      } else if (level == "extended") {
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+      } else if (level == "all") {
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+      } else {
+        std::string message = "Unknown graphOptimizationLevel: " + level;
+        return FL_METHOD_RESPONSE(fl_method_error_response_new("SESSION_OPTIONS_ERROR", message.c_str(), nullptr));
+      }
+    }
+
     // get the device id, if not provided, set to 0
     int device_id = 0;
     auto device_id_val = options_map.find("deviceId");
