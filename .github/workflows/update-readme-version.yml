@@ -1,0 +1,71 @@
+
+name: Update README Version
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Update README dependency version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release version: $VERSION"
+            exit 1
+          fi
+
+          export VERSION
+
+          python3 <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          readme = Path("README.md")
+          content = readme.read_text()
+
+          pattern = re.compile(
+              r"(?m)^([ \t]*flutter_onnxruntime:[ \t]*\^)[^\r\n]*$"
+          )
+
+          content, count = pattern.subn(
+              lambda m: m.group(1) + os.environ["VERSION"],
+              content
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  f"Expected exactly one dependency entry, found {count}"
+              )
+
+          readme.write_text(content)
+          PY
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet -- README.md; then
+            echo "README is already up to date."
+            exit 0
+          fi
+
+          git add README.md
+          git commit -m "docs: update README dependency version"
+          git push
