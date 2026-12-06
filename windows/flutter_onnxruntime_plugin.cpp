@@ -579,6 +579,15 @@ void FlutterOnnxruntimePlugin::HandleCreateSession(
           session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
         } else if (level == "extended") {
           session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+        } else if (level == "layout") {
+          // An ONNXRUNTIME_VERSION override can predate this level
+#if ORT_API_VERSION >= 23
+          session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_LAYOUT);
+#else
+          result->Error("SESSION_OPTIONS_ERROR", "graphOptimizationLevel layout needs ONNX Runtime 1.23 or newer",
+                        nullptr);
+          return;
+#endif
         } else if (level == "all") {
           session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         } else {

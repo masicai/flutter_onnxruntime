@@ -169,6 +169,8 @@ public class FlutterOnnxruntimePlugin: NSObject, FlutterPlugin {
             level = .basic
           case "extended":
             level = .extended
+          case "layout":
+            level = .layout
           case "all":
             level = .all
           default:

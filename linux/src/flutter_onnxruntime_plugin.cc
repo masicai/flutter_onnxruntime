@@ -361,6 +361,14 @@ static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue 
         session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
       } else if (level == "extended") {
         session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+      } else if (level == "layout") {
+        // A system-installed ONNX Runtime can predate this level
+#if ORT_API_VERSION >= 23
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_LAYOUT);
+#else
+        return FL_METHOD_RESPONSE(fl_method_error_response_new(
+            "SESSION_OPTIONS_ERROR", "graphOptimizationLevel layout needs ONNX Runtime 1.23 or newer", nullptr));
+#endif
       } else if (level == "all") {
         session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
       } else {

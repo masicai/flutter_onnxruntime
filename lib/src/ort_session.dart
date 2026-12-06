@@ -88,8 +88,9 @@ class OrtSession {
   }
 }
 
-/// Graph optimization level applied by ONNX Runtime when loading a session.
-enum OrtGraphOptimizationLevel { disabled, basic, extended, all }
+/// Graph optimization level applied by ONNX Runtime when loading a session. Each level includes the ones before it.
+/// `layout` needs ONNX Runtime 1.23 or newer.
+enum OrtGraphOptimizationLevel { disabled, basic, extended, layout, all }
 
 class OrtSessionOptions {
   // Sets the number of threads used to parallelize the execution within nodes

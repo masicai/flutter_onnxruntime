@@ -558,11 +558,12 @@ void main() {
       expect(map.containsKey('deviceId'), false);
     });
 
-    test('serializes every OrtGraphOptimizationLevel value', () {
-      for (final level in OrtGraphOptimizationLevel.values) {
-        final map = OrtSessionOptions(graphOptimizationLevel: level).toMap();
-        expect(map['graphOptimizationLevel'], level.name);
-      }
+    test('serializes every OrtGraphOptimizationLevel value to the name the native plugins expect', () {
+      final names = [
+        for (final level in OrtGraphOptimizationLevel.values)
+          OrtSessionOptions(graphOptimizationLevel: level).toMap()['graphOptimizationLevel'],
+      ];
+      expect(names, ['disabled', 'basic', 'extended', 'layout', 'all']);
     });
 
     test('empty providers list is not included in map', () {

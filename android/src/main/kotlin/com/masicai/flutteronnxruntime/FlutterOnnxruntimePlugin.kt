@@ -248,6 +248,7 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                     "disabled" -> OrtSession.SessionOptions.OptLevel.NO_OPT
                                     "basic" -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
                                     "extended" -> OrtSession.SessionOptions.OptLevel.EXTENDED_OPT
+                                    "layout" -> OrtSession.SessionOptions.OptLevel.LAYOUT_OPT
                                     "all" -> OrtSession.SessionOptions.OptLevel.ALL_OPT
                                     else -> {
                                         result.error(
