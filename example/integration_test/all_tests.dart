@@ -758,6 +758,7 @@ void main() {
     final workingOptions = {
       'session configs': OrtSessionOptions(sessionConfigs: {'mlas.disable_kleidiai': '1'}),
       'the CPU memory arena disabled': OrtSessionOptions(useArena: false),
+      'the memory pattern disabled': OrtSessionOptions(useMemoryPattern: false),
     };
     for (final entry in workingOptions.entries) {
       testWidgets('Create session with ${entry.key}', (WidgetTester tester) async {
@@ -771,6 +772,27 @@ void main() {
         };
         final outputs = await session.run(inputs);
         expect(await outputs['C']!.asFlattenedList(), [4.0, 6.0]);
+        for (final value in [...inputs.values, ...outputs.values]) {
+          await value.dispose();
+        }
+        await session.close();
+      });
+    }
+
+    // An ONNX model, unlike the ORT-format one above, is optimized when the session loads it, so every level runs here
+    for (final level in OrtGraphOptimizationLevel.values) {
+      testWidgets('Create session with graph optimization level ${level.name}', (WidgetTester tester) async {
+        final session = await onnxRuntime.createSessionFromAsset(
+          'assets/models/transpose_and_avg_model_fp32.onnx',
+          options: OrtSessionOptions(graphOptimizationLevel: level),
+        );
+        final inputs = {
+          'A': await OrtValue.fromList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [1, 2, 3]),
+          'B': await OrtValue.fromList([10.0, 20.0, 30.0, 40.0, 50.0, 60.0], [1, 3, 2]),
+        };
+        final outputs = await session.run(inputs);
+        // C = (A + B transposed to [1, 2, 3]) * 0.5
+        expect(await outputs['C']!.asFlattenedList(), [5.5, 16.0, 26.5, 12.0, 22.5, 33.0]);
         for (final value in [...inputs.values, ...outputs.values]) {
           await value.dispose();
         }

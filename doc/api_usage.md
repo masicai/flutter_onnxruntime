@@ -214,6 +214,8 @@ final options = OrtSessionOptions(
   interOpNumThreads: 1,
   providers: [OrtProvider.CPU],
   useArena: true,
+  useMemoryPattern: true,
+  graphOptimizationLevel: OrtGraphOptimizationLevel.all,
 );
 
 // Create a session from a model file
@@ -222,6 +224,10 @@ final session = await ort.createSession(
   options: options,
 );
 ```
+
+`graphOptimizationLevel` sets how far ONNX Runtime optimizes the graph when it loads the model: `disabled`, `basic`, `extended`, `layout` or `all`. Each level includes the ones before it, and the default is `all`. A lower level loads the session faster, and `disabled` works around an optimization that breaks a model. `layout` needs ONNX Runtime 1.23 or newer, which matters for a system-installed ONNX Runtime on Linux and for the `onnxruntime-web` version you load on web. See [Graph Optimizations in ONNX Runtime](https://onnxruntime.ai/docs/performance/model-optimizations/graph-optimizations.html).
+
+`useMemoryPattern` turns ONNX Runtime's memory pattern optimization on or off; it is on by default. With it on, ONNX Runtime records how a run allocates intermediate tensors and serves later runs with the same input shapes from one preallocated block. Turning it off can lower peak memory, especially when input shapes change between runs, at some cost in speed. Like `useArena`, it has no effect on iOS and macOS.
 
 `sessionConfigs` passes session config entries to ONNX Runtime as-is (`AddSessionConfigEntry`). The available keys are listed in [onnxruntime_session_options_config_keys.h](https://github.com/microsoft/onnxruntime/blob/main/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h). For example, to work around the KleidiAI memory retention on SME-capable ARM64 devices (see [troubleshooting](troubleshooting.md#kleidiai-memory-growth-on-sme-capable-arm64-devices)):
 

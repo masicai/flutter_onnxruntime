@@ -88,6 +88,10 @@ class OrtSession {
   }
 }
 
+/// Graph optimization level applied by ONNX Runtime when loading a session. Each level includes the ones before it.
+/// `layout` needs ONNX Runtime 1.23 or newer.
+enum OrtGraphOptimizationLevel { disabled, basic, extended, layout, all }
+
 class OrtSessionOptions {
   // Sets the number of threads used to parallelize the execution within nodes
   final int? intraOpNumThreads;
@@ -99,6 +103,11 @@ class OrtSessionOptions {
   // arena allocator for memory management, default is true. Has no effect on iOS and macOS, where the ONNX Runtime
   // Objective-C API cannot turn the arena off
   final bool? useArena;
+  // memory pattern optimization for reusing intermediate tensor buffers across runs, default is true.
+  // Has no effect on iOS and macOS, where the ONNX Runtime Objective-C API does not expose this toggle
+  final bool? useMemoryPattern;
+  // graph optimization level applied during session initialization (default is ORT's default: all)
+  final OrtGraphOptimizationLevel? graphOptimizationLevel;
   // set the device id for the session, default is 0
   final int? deviceId;
   // session config entries passed as-is to ONNX Runtime's AddSessionConfigEntry, for example
@@ -111,6 +120,8 @@ class OrtSessionOptions {
     this.interOpNumThreads,
     this.providers,
     this.useArena,
+    this.useMemoryPattern,
+    this.graphOptimizationLevel,
     this.deviceId,
     this.sessionConfigs,
   });
@@ -121,6 +132,8 @@ class OrtSessionOptions {
       if (interOpNumThreads != null) 'interOpNumThreads': interOpNumThreads,
       if (providers != null && providers!.isNotEmpty) 'providers': providers!.map((p) => p.name).toList(),
       if (useArena != null) 'useArena': useArena,
+      if (useMemoryPattern != null) 'useMemoryPattern': useMemoryPattern,
+      if (graphOptimizationLevel != null) 'graphOptimizationLevel': graphOptimizationLevel!.name,
       if (deviceId != null) 'deviceId': deviceId,
       if (sessionConfigs != null && sessionConfigs!.isNotEmpty) 'sessionConfigs': sessionConfigs,
     };

@@ -237,6 +237,30 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                             useArena = sessionOptions["useArena"] as Boolean
                         }
                         ortSessionOptions.setCPUArenaAllocator(useArena)
+                        if (sessionOptions.containsKey("useMemoryPattern")) {
+                            ortSessionOptions.setMemoryPatternOptimization(
+                                sessionOptions["useMemoryPattern"] as Boolean,
+                            )
+                        }
+                        if (sessionOptions.containsKey("graphOptimizationLevel")) {
+                            val optLevel =
+                                when (sessionOptions["graphOptimizationLevel"] as? String) {
+                                    "disabled" -> OrtSession.SessionOptions.OptLevel.NO_OPT
+                                    "basic" -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
+                                    "extended" -> OrtSession.SessionOptions.OptLevel.EXTENDED_OPT
+                                    "layout" -> OrtSession.SessionOptions.OptLevel.LAYOUT_OPT
+                                    "all" -> OrtSession.SessionOptions.OptLevel.ALL_OPT
+                                    else -> {
+                                        result.error(
+                                            "SESSION_OPTIONS_ERROR",
+                                            "Unknown graphOptimizationLevel: ${sessionOptions["graphOptimizationLevel"]}",
+                                            null,
+                                        )
+                                        return
+                                    }
+                                }
+                            ortSessionOptions.setOptimizationLevel(optLevel)
+                        }
                         var deviceId = 0
                         if (sessionOptions.containsKey("deviceId")) {
                             deviceId = sessionOptions["deviceId"] as Int
